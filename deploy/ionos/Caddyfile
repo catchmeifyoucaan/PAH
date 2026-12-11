@@ -1,0 +1,43 @@
+{$OPEN_KRITT_DOMAIN} {
+	encode zstd gzip
+
+	route {
+		@health path /health
+		handle @health {
+			respond "ok" 200
+		}
+
+		# OAuth uses one-time state and PKCE validation in the backend. The callback
+		# must be reachable by Simular's redirect without a Basic Auth challenge.
+		@box_callback path /api/box/oauth/callback
+		handle @box_callback {
+			reverse_proxy backend:3002
+		}
+
+		# Live scan proof callbacks are intentionally public. The listener exists
+		# only while the engine is verifying an out-of-band finding.
+		@oast path /oast/*
+		handle @oast {
+			uri strip_prefix /oast
+			reverse_proxy engine:7373
+		}
+
+		basic_auth {
+			{$OPEN_KRITT_AUTH_USER} {$OPEN_KRITT_AUTH_HASH}
+		}
+
+		@api path /api/*
+		handle @api {
+			reverse_proxy backend:3002
+		}
+
+		handle {
+			reverse_proxy frontend:8080
+		}
+	}
+}
+
+# Container-local health check. It is not published on the VPS.
+:8081 {
+	respond /health "ok" 200
+}

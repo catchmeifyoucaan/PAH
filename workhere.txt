@@ -1,0 +1,924 @@
+# **Elite Bug Bounty Reconnaissance: Research, Comparison, and Advanced Methodology**
+
+Research updated November 21, 2026 · Web applications, APIs, cloud, mobile, identity, and complex multi-product environments
+
+## **Executive assessment**
+
+Your existing reconnaissance methodology has the right foundation: asset enumeration, endpoint discovery, JavaScript analysis, technology fingerprinting, and application-logic mapping.
+
+However, it is still primarily a **discovery checklist**, rather than a complete, evidence-driven vulnerability research system.
+
+The most important upgrade is to make reconnaissance a continuous process that connects:
+
+**1**
+
+**Discover**
+
+Find assets and functionality
+
+**2**
+
+**Understand**
+
+Model architecture and trust
+
+**3**
+
+**Prioritize**
+
+Identify promising hypotheses
+
+**4**
+
+**Investigate**
+
+Test authorized boundaries
+
+**5**
+
+**Validate**
+
+Reproduce and measure impact
+
+**6**
+
+**Learn**
+
+Feed results back into recon
+
+Repeat after every meaningful discovery, failed hypothesis, deployment, or application change.
+
+The central lesson from XBOW's published architecture is that discovering endpoints is only the beginning. Its approach combines an evolving attack-surface map, a coordinator that directs specialized agents, focused investigation, and independent verification.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://xbow.com\&sz=32)
+
+XBOW+1
+
+
+
+For your methodology, I would make five fundamental changes:
+
+1. Replace flat domain and URL lists with a **relationship graph** connecting assets, services, identities, objects, permissions, technologies, and data flows.
+2. Replace general-purpose scanning with **hypothesis-driven, product-specific testing**, supplemented by automated coverage.
+3. Add **authenticated, multi-role, multi-tenant and state-transition mapping** as first-class reconnaissance activities.
+4. Add **change detection, source-code-to-runtime correlation, and duplicate-finding intelligence**.
+5. Require evidence for every claim of testing completeness, exploitability, impact, and novelty.
+
+A truly complete map cannot be guaranteed from an external perspective. The goal is to maximize verified coverage, expose remaining unknowns, and use each new observation to choose the highest-value next investigation.
+
+## **1. Ten elite researchers and how their methodologies differ**
+
+There is no authoritative worldwide ranking of the ten best bug bounty hunters. Leaderboards also change, and some outstanding vulnerability researchers do not hunt primarily for bounties.
+
+I selected ten influential practitioners whose work provides documented methods that can be applied to your reconnaissance system. The order is by methodological contribution, not a claim about their current ranking.
+
+[Jason Haddix | BuddoBot](https://images.openai.com/static-rsc-4/AOLilT63uaES2JHsRu6Vk5bgeljxmh54FQA2m17wfcRsYVesiWhouejTgwHjPZEEiXqSA-qf7Fr_5LV7ZEsldv9eEkWoqjTGPp1hJAPTkkcy7qSYoYjTT-RHNE5lgqrxNI-0dNS3Tn6010zlJiTEtaXje95Vpc6PUep1JNc5fdI?purpose=inline)
+
+**1. Jason Haddix — The Bug Hunter's Methodology**
+
+**Specialty:** Broad reconnaissance and systematic application mapping.
+
+His TBHM framework moves from reconnaissance into application analysis, authorization, sessions, vulnerability testing, web services, and mobile.
+
+**Borrow:** Start with organizational assets and possible acquisition relationships, expand into applications, then systematically move from discovery into deeper testing. Never treat a subdomain list as the finished recon product.
+
+[Original methodology repository](https://github.com/jhaddix/tbhm?utm_source=chatgpt.com)&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub
+
+
+
+[Account hijacking using "dirty dancing" in sign-in OAuth-flows - Labs Detectify](https://images.openai.com/static-rsc-4/OVUvsLbAFlmxifV4Xdr3vabsoPPx4f4n6QrvsfC_QoUuUFeniHiRm2PGWB5CwAKsiduODOFGP-NOLkZXEJso8_50e-5atW7UULL05WHnwqg6bik3BanQYUQzHJekEAOdYM0OtMCa0wlu_5L5bdRv1OQ6smK2L8Xj25qKpS-iRTY?purpose=inline)
+
+**2. Frans Rosén — Deepening anomalies**
+
+**Specialty:** Multi-source asset discovery, JavaScript research, and finding unusual application behavior.
+
+In his published interview, he describes combining automated asset gathering with manual request inspection, examining unusual responses, analyzing JavaScript, and investigating what makes behavior unexpected.
+
+**Borrow:** Record every anomalous response and revisit it. Use browser debugging, not merely endpoint extraction.
+
+[Researcher interview](https://bugbountyforum.com/blog/ama/fransrosen/?utm_source=chatgpt.com)&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://bugbountyforum.com\&sz=32)
+
+bugbountyforum.com
+
+
+
+[­Mathias Karlsson (@avlidienbrunn) on X](https://images.openai.com/static-rsc-4/p1QQZf7zILxKhL07rTMJj98TiKB-FbaNKFwA9sGgr2nBFXfafrgz44TWaaT39fFvZjQvDi-uiLo2_wRWQwvPSF31DGJyry2B7wfJ2vPhYkMaBmtVsGCHtEvB_Z64SAXw029r2Fw9qfprsRxMi4G1oGoIYcsBVYmZvpCO4hOghyw?purpose=inline)
+
+**3. Mathias Karlsson (@avlidienbrunn) — Recon that keeps improving**
+
+**Specialty:** Automated monitoring, dynamic wordlists, and change detection.
+
+His published workflow is particularly instructive: start automation, begin hands-on testing immediately, update wordlists from discoveries, and monitor application changes. He explicitly warns that spending too long on recon can prevent productive hacking.
+
+**Borrow:** Make recon continuous and adaptive, but impose time budgets so it never replaces actual investigation.
+
+[Detailed recon interview](https://bugbountyforum.com/blog/ama/avlidienbrunn/?utm_source=chatgpt.com)&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://bugbountyforum.com\&sz=32)
+
+bugbountyforum.com
+
+
+
+[Meet Six Hackers Making Seven Figures | HackerOne](https://images.openai.com/static-rsc-4/F1lNMZZdsfS_-xR0QTSR4fSfjJm1V3JesO0sTdbUePQRZJ-EVb4ZO7QYJE-tOcl4jfAFmvdXXK0yd7RbQvfqLOdgtRzHCce1KV12xn7PX1irBuhjtLuANfCwMSVJCPRFI6fTMv1QZImIeyAFeVpWke_St3kiCVWjZFJY3RmwRwg?purpose=inline)
+
+**4. Nathaniel Wakelam (@nnwakelam, Naffy) — Expanding discovered infrastructure**
+
+**Specialty:** Subdomain discovery, pattern generation, and large-scale asset intelligence.
+
+Wakelam helped develop AltDNS, which uses previously observed naming patterns to generate candidate subdomains. His published interviews emphasize systematic investigation rather than relying on random checks.
+
+**Borrow:** Mine organizational naming conventions, use permutations intelligently, and investigate newly discovered infrastructure rather than blindly running larger dictionaries.
+
+[HackerOne interview](https://www.youtube.com/watch?v=ntHEO1ycoc4\&utm_source=chatgpt.com)&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.youtube.com\&sz=32)
+
+YouTube
+
+
+
+[Three Buddy Problem: Shubs Shah on finding riches (and lessons) from bug bounty hacking](https://images.openai.com/static-rsc-4/yyPfTxvKYwrXcobBLzSdxyk7fw8pdVpVXwd2ktOUUyzB7SoNuZdQqFA3FkJcZ1lZk1hYd63Hm-vJBCXJFPEhk6f8MEuCAmotByeT47cOzd93YZddUJO5is4ZrOnb7V6DWLiTuPiBuolvexLwuVzfSY665ns5-QFRwC2sCwju120?purpose=inline)
+
+**5. Shubham Shah (Shubs) — Data-rich attack-surface intelligence**
+
+**Specialty:** Large-scale discovery, historical datasets, and framework-specific vulnerability research.
+
+In a detailed interview, Shah emphasizes that the quality and uniqueness of datasets can matter more than the particular automation language. Passive DNS and richer historical asset intelligence can reveal opportunities absent from basic tool output.
+
+**Borrow:** Record source provenance, combine independent datasets, and invest effort in uncommon technology or architecture patterns.
+
+[Interview and research notes](https://blog.criticalthinkingpodcast.io/p/bug-bounty-entrepreneurship?utm_source=chatgpt.com)&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://blog.criticalthinkingpodcast.io\&sz=32)
+
+Critical Thinking - Bug Bounty Podcast
+
+
+
+[Ben Sadeghipour | NahamSec](https://images.openai.com/static-rsc-4/72IdTku4X9bmxz2cy4C2DiaojIynDDT87LR5WFJ2hvtoob9R7EUPN5Gj_6t5MXUxHH-klLVaTPL4AbrCJ69-FoWxlxzlYkUmLW4p45hhDVHv1RF54_AlfZirhkWKGYgE77ywwAge-7mltjogTwhHfMs3qttmOwhJUiFvRHAEXhM?purpose=inline)
+
+**6. Ben Sadeghipour (NahamSec) — Cloud-scale recon and practical hunting**
+
+**Specialty:** Asset monitoring, cloud identification, and post-recon assessment.
+
+His published work includes cloud-asset identification with Tanner Barnes and more recent courses on reconnaissance and what to do afterward.
+
+**Borrow:** Identify cloud-exposed assets, detect new deployments, and turn reconnaissance findings into immediately actionable investigation queues.
+
+[2025 recon course](https://www.youtube.com/watch?v=evyxNUzl-HA\&utm_source=chatgpt.com)&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.youtube.com\&sz=32)
+
+YouTube+1
+
+
+
+[How Hackers Define “Hacker” | HackerOne](https://images.openai.com/static-rsc-4/LkjEMOCMWg2TQ5bi4RDuKuJJqJbOsyenF9ITf0i6RPV76HugwzHYGgf_qyzZD--ntx14iHICbCtikn5WhqZvXPIgrxpaZBIZQ1lvBMwn_AvMPvRKHWohyNQpZw1vkSm2W7eqbh4U8xAcvMDLjnhVVRRgX7f-kPu8gRhnwvyaAtM?purpose=inline)
+
+**7. Sean Roesner (zseano) — Understand the product before automating it**
+
+**Specialty:** Manual application exploration and systematic feature-level research.
+
+His original 71-page methodology proceeds through understanding the application, expanding the attack surface, automating repeated checks, and revisiting previously observed behavior.
+
+**Borrow:** For each feature, document normal behavior and expected security rules before deciding what vulnerability classes are meaningful.
+
+[Original complete methodology](https://www.bugbountyhunter.com/methodology/zseanos-methodology.pdf?utm_source=chatgpt.com)&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.bugbountyhunter.com\&sz=32)
+
+Free Final
+
+
+
+[Sam Curry (@samwcyo) on X](https://images.openai.com/static-rsc-4/V_M_DG8v3h2OZqZuV4_K1gq7UFYm9mBuE8uSTnvW1YQEHOLdRy1njn__r4WYDT0gZbh2vJK6BjgdwjaJyYA17bfFV4WIyQNvW6t_JYJNYBz4E1CjxBNKtgfi8YJ_aWq9UqKc3_lUoYojumVKJa8DW-5Si7ejfReprp9523jGjtk?purpose=inline)
+
+**8. Sam Curry — Ecosystem and cross-product research**
+
+**Specialty:** Following real business functionality across APIs, portals, accounts, and connected products.
+
+His disclosed vehicle-security research illustrates why understanding how applications and backend services connect can expose much more consequential flaws than inspecting an isolated endpoint.
+
+**Borrow:** Map product-to-product relationships, external integrations, delegated authority, and the consequences of crossing each trust boundary.
+
+[Kia research case study](https://samcurry.net/hacking-kia?utm_source=chatgpt.com)&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://samcurry.net\&sz=32)
+
+samcurry.net+1
+
+
+
+[James Kettle (@albinowax) on X](https://images.openai.com/static-rsc-4/VyOVNcgq_HZ9twZpEk0xIYjBFrfM5H0Clk8jDZB5GzsS0tAV-H9oMaxDk_zkFDH6KI3tTg-ClGKaFIWHzZ-8qazlApXlGhMoFlb180pH6k9IwZcYdaKMC7msnkQLmbCkG7eH-n1iNWv0ke7jay-cZsCqzxxy9pH3C4_8UXMgdXw?purpose=inline)
+
+**9. James Kettle (@albinowax) — Hidden protocol attack surfaces**
+
+**Specialty:** HTTP ambiguity, infrastructure behavior, timing side channels, and novel vulnerability research.
+
+Kettle's research demonstrates that reverse proxies, caches, HTTP parsers, and routing layers can create previously unrecognized trust boundaries. His 2026 HTTP Terminator work also explored automating original vulnerability research.
+
+**Borrow:** Study mismatches between components and turn unusual observations into repeatable research hypotheses.
+
+[PortSwigger research archive](https://portswigger.net/research/james-kettle?utm_source=chatgpt.com)&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://portswigger.net\&sz=32)
+
+PortSwigger Research+1
+
+
+
+[Champion ethical hacker warns AI tools like Mythos could put her out of business - AOL](https://images.openai.com/static-rsc-4/3JbTeo1C5KkMIxolw6y6bmxxMbwOw1lxfgCcqXp_HQRQ369u7U2SPtN_ThKiuWM9QCWignTq3jt9Hrfz61CSq4B1yvcXHcB2mKvWTgDEF0fo90gVdiNOMMq1DoRB8_KO-eWfIMqie84lyjqYirdnnk3G-eiXeNtvZIRvGSKZ8II?purpose=inline)
+
+**10. Orange Tsai — Architecture-level vulnerability discovery**
+
+**Specialty:** Source-code research, protocol interpretation, and exploitation of inconsistent component assumptions.
+
+His Apache HTTP Server Confusion Attacks research began by analyzing how modules share and interpret request structures, leading to several distinct vulnerability discoveries.
+
+**Borrow:** When researching zero-day candidates, study component boundaries, shared state, parsing rules, and assumptions. Build isolated reproductions before assessing real-world relevance.
+
+[Apache Confusion Attacks research](https://blog.orange.tw/posts/2024-08-confusion-attacks-en/?utm_source=chatgpt.com)&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://blog.orange.tw\&sz=32)
+
+Orange Tsai
+
+
+
+Two additional contributors deserve attention: **STÖK** for practical reconnaissance and automation education, and **Tom Hudson (@tomnomnom)** for composable tools such as `waybackurls`, `httprobe`, and `gf`. Their published materials are valuable additions to the toolchain.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.youtube.com\&sz=32)
+
+YouTube+3
+
+
+
+### **What these ten approaches reveal**
+
+The strongest combined methodology is not simply wide recon or deep recon.
+
+It is **wide enough to discover uncommon assets, deep enough to understand why they are vulnerable, and disciplined enough to prove a distinct finding without wasting time or violating scope.**
+
+## **2. XBOW: What its actual published architecture reveals**
+
+[XBOW Autonomous Offensive Security Platform | AI-Driven Pentesting with Real Exploit Validation](https://images.openai.com/static-rsc-4/RdRQdKDktD1tSwCWODBMOOThmzMtotmxZfOgGOHfI0q_-ECl-BjJNJ66si26uojneTrJ9cgEJNrpHaNdRiSn2n29LdWjXTPIUvwQxQxyeJfkVzyb2kU1b82uz629pCjj6mkG6XT1dEFIUqmUN8ES-iI_stqo6dAlP-rnx3ykSBI?purpose=inline)
+
+**XBOW**
+
+Autonomous offensive security platform
+
+[Official platform architecture](https://xbow.com/platform?utm_source=chatgpt.com)
+
+XBOW provides enough public material to understand its architecture at a meaningful level, though not enough to reproduce every internal component or claim an exact knowledge of its private reconnaissance algorithms.
+
+**Input context**
+
+Targets · Scope · Credentials · Source code · API specifications · Architecture
+
+**Surface mapper**
+
+Endpoints, parameters, applications, authentication flows
+
+**Coordinator**
+
+Prioritizes hypotheses and delegates focused work
+
+**Specialized agents**
+
+Explore, reason, test and investigate results
+
+**Independent validators**
+
+Confirm reproducibility and eliminate unsupported claims
+
+**Evidence, reporting and retesting**
+
+Findings · Reproduction traces · Remediation · Regression checks
+
+Conceptual reconstruction from XBOW's published description, not a diagram of undisclosed internals.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://xbow.com\&sz=32)
+
+XBOW+1
+
+### **The important engineering details**
+
+XBOW publicly describes several practices worth adopting.
+
+| Component         | Published approach                                               | Upgrade for your system                                          |
+| ----------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Context ingestion | Receives code, documentation, APIs and credentials               | Make supplied specs and verified source first-class recon inputs |
+| Live mapping      | Builds an evolving map of applications and endpoints             | Maintain a versioned attack-surface graph                        |
+| Coordination      | Decides what to investigate next                                 | Use a hypothesis queue with measured priorities                  |
+| Focused workers   | Short-lived workers handle individual objectives                 | One investigation objective and evidence record per worker       |
+| Validation        | Separate confirmation of potential findings                      | Independent reproduction with controls                           |
+| Retesting         | Supports incremental assessments and regression checks           | Trigger targeted checks when assets or code change               |
+| Safety            | Supports scope, rate limits, protected paths and testing windows | Enforce authorization before any active operation                |
+
+These are documented capabilities, not proof that XBOW always finds every vulnerability.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://xbow.com\&sz=32)
+
+XBOW+1
+
+
+
+Its March 2026 Assessment Guidance feature adds four particularly useful control dimensions:
+
+- **Attack Surface:** What is known and what should be mapped.
+- **Priorities:** Which functions or business risks deserve attention.
+- **Attack Strategy:** Which hypotheses, past observations, or testing approaches to explore.
+- **Validation:** What constitutes satisfactory evidence.
+
+The vendor also describes customers providing API specifications and route files directly, avoiding dependence on crawling to discover those already-documented routes.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://xbow.com\&sz=32)
+
+XBOW
+
+
+
+XBOW's reported benchmark improvements and platform performance claims are vendor-reported. Its full private agent prompts, exploitation corpus, source integrations, scheduling decisions, and evaluation datasets are not publicly established in sufficient detail to reproduce the exact system.
+
+**The best idea to borrow is independent verification—not merely using more AI agents.**
+
+## **3. Gap analysis: your current methodology versus the proposed upgraded system**
+
+This assesses only the methodology you supplied, not what you may have already executed on past targets.
+
+| Recon capability                | Your draft | Required upgrade                                           |
+| ------------------------------- | ---------- | ---------------------------------------------------------- |
+| Scope and asset ownership       | Partial    | Machine-enforced scope, ownership confidence, exclusions   |
+| Subdomains and DNS              | Included   | Historical correlation, ownership graph, change detection  |
+| Live services and ports         | Included   | Controlled probing, response fingerprints, evidence        |
+| Content and directory discovery | Included   | Adaptive dictionaries, differential responses, coverage    |
+| JavaScript analysis             | Included   | Bundle completeness, source maps, imports, data flow       |
+| Next.js-specific discovery      | Partial    | Build-aware route intelligence and runtime verification    |
+| CSP domain intelligence         | Included   | Trust-relationship classification and scope filtering      |
+| API discovery                   | Partial    | Schemas, mobile APIs, WebSockets, events, versioning       |
+| User and role mapping           | Included   | Identity/action/object permission matrix                   |
+| Business logic                  | Partial    | State machines, invariants, reconciliation, concurrency    |
+| Cloud and CI/CD                 | Limited    | Cloud resources, identity boundaries, deployment metadata  |
+| Architecture-level research     | Limited    | Component and parser mismatch hypotheses                   |
+| CVE intelligence                | Mentioned  | Evidence-backed dependency/version applicability           |
+| Novelty and deduplication       | Missing    | Prior-finding ledger and root-cause fingerprinting         |
+| Agent orchestration             | Missing    | Focused investigations with checkpoints and budgets        |
+| Independent validation          | Missing    | Reproducible, non-destructive proofs and negative controls |
+| Continuous monitoring           | Missing    | Differential asset, route and behavior monitoring          |
+| Coverage measurements           | Missing    | Explicit tested, untested, blocked and unresolved states   |
+
+You already cover the discovery primitives. The biggest missing areas are **cross-product relationships, precise authorization coverage, research prioritization, continuous monitoring, and independently demonstrated outcomes**.
+
+# **4. Refined methodology: Reconnaissance 2.0**
+
+This is the recommended operating procedure for authorized bug bounty work. It combines the strongest ideas from the research with OWASP's Web Security Testing Guide and API Security Top 10.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://wstg.owasp.org\&sz=32)
+
+OWASP Web Security Testing Guide+1
+
+
+
+**00**
+
+## **Scope, legality, program intelligence and prior findings**
+
+Define exactly what can be assessed before running any active tools.
+
+Record domains, URLs, IP ranges, repositories, application types, account permissions, rate limits, exclusion rules, and reportability restrictions.
+
+Create a prior-findings ledger with asset, version, CWE, entry point, root cause, impact and duplicate references. Search public advisories, issues, disclosed reports and changelogs for relevant known issues.
+
+**Deliverable:** A version-controlled rules-of-engagement file and a deduplication register.
+
+**01**
+
+## **Organizational intelligence**
+
+Build a candidate inventory of business units, products, subsidiaries, acquired brands, corporate domains, public repositories and external service relationships.
+
+Sources include official product documentation, DNS and certificate records, public infrastructure metadata, organizational code accounts, and published architecture.
+
+Distinguish **related**, **owned**, and **explicitly in scope**. These are not interchangeable.
+
+**Deliverable:** Company-to-product-to-asset ownership graph.
+
+**02**
+
+## **Multi-source passive asset discovery**
+
+Combine certificate transparency, passive DNS, historic DNS, indexed URLs, archived pages, code references, known hostnames, documented integrations and subdomain naming patterns.
+
+Correlate observations rather than simply merging lists. Track first-seen and last-seen dates, sources, confidence, and whether an asset has independently been verified.
+
+Review relevant CSP directives for possible host relationships, but do not treat CSP entries as authorization.
+
+**Deliverable:** Provenance-aware candidate asset registry.
+
+**03**
+
+## **Controlled live-service validation**
+
+On approved assets, determine whether DNS resolves and which permitted services respond. Record HTTP status, redirects, response fingerprints, certificate information, server metadata and technology indicators.
+
+Distinguish wildcard DNS responses, generic CDN pages, misleading status codes, and actual application content. Use cautious rates and only scan ports permitted by the program.
+
+**Deliverable:** Verified service inventory with response evidence.
+
+**04**
+
+## **Product and application inventory**
+
+Group approved assets by product rather than hostname alone: customer portal, admin console, partner API, billing, identity, support, files, notifications, analytics, mobile backend, and other observed services.
+
+Capture how each product authenticates, what data it handles, which other products it calls, and where its trust boundaries lie.
+
+**Deliverable:** Product catalog and architecture map.
+
+**05**
+
+## **Authenticated and unauthenticated endpoint mapping**
+
+Capture normal user journeys through an intercepting proxy or authorized browser automation. Expand discovery with documented routes, sitemap data, historical URLs, source references and carefully controlled content discovery.
+
+Inventory paths, HTTP methods, parameters, content types, response schemas, authentication requirements and route owners.
+
+Test accounts should cover available user roles without accessing real users' records.
+
+**Deliverable:** Endpoint registry with observed behavior by role.
+
+**06**
+
+## **Complete observed client-side code inventory**
+
+Gather JavaScript assets actually observed from approved applications, including dynamically loaded bundles, framework manifests, worker scripts, and accessible source maps.
+
+Use parsers and manual inspection to identify route references, API clients, request construction, feature flags, sensitive-data handling, DOM input/output flows, and external communication.
+
+Link extracted strings and routes back to the precise bundle hash and observed application version.
+
+**Deliverable:** Versioned JavaScript intelligence index.
+
+**07**
+
+## **API and protocol mapping**
+
+Include REST, GraphQL, SOAP, gRPC, WebSockets, streaming interfaces, webhooks and background-job-related APIs when they exist.
+
+Compare API specifications with actual observed requests and responses. Map versions, object identifiers, error behavior, delegated tokens, callbacks and integration trust boundaries.
+
+An endpoint discovered in source or documentation is a candidate until its runtime behavior is verified.
+
+**Deliverable:** API inventory with schema and access-control annotations.
+
+**08**
+
+## **Identity, object and authorization graph**
+
+Model users, roles, teams, organizations, API clients, service accounts, objects and every meaningful action.
+
+Define which role should be able to perform which action on each object, in which tenant or state.
+
+Use controlled accounts and synthetic records to compare permitted and denied operations.
+
+**Deliverable:** Authorization matrix and recorded expected-denial cases.
+
+**09**
+
+## **Business-flow and state-machine reconstruction**
+
+Trace full workflows, not just individual endpoints: account enrollment, verification, upgrades, purchases, refunds, invitations, approvals, exports and cancellations.
+
+For each workflow, document prerequisites, authoritative state, allowed transitions, idempotency expectations, external dependencies and failure recovery.
+
+Investigate cases in which independently correct operations may produce incorrect combined outcomes.
+
+**Deliverable:** State-transition diagrams and business invariant register.
+
+**10**
+
+## **Infrastructure and dependency intelligence**
+
+Identify exposed cloud resources, edge infrastructure, authentication providers, queues, storage services, CI/CD-related exposures, and other components where authorized.
+
+Map technology versions to reliable advisories, then verify actual applicability and required configurations.
+
+**Deliverable:** Dependency-to-deployment-to-advisory inventory.
+
+**11**
+
+## **Prioritized vulnerability hypotheses**
+
+Generate test hypotheses from observable trust boundaries, suspicious data flows, anomalous responses, architecture mismatches, code changes and known defects.
+
+Assign one objective, expected behavior, possible impact, safe validation method and stopping condition to each hypothesis.
+
+**Deliverable:** Ranked research queue, not an unbounded collection of scanner alerts.
+
+**12**
+
+## **Controlled testing and independent validation**
+
+Run only authorized, appropriately bounded checks. Compare positive results with negative controls, reproduce suspected issues, and distinguish reachable flaws from speculative weaknesses.
+
+For potentially disruptive classes, use isolated replicas or explicit authorization rather than experimenting destructively in production.
+
+**Deliverable:** Evidence-backed confirmed, rejected or unresolved hypothesis records.
+
+**13**
+
+## **Cross-boundary impact and chain analysis**
+
+Revisit independently confirmed defects and ask whether their consequences interact across products, identities or workflows.
+
+Track the prerequisite and observed outcome of every chain step. Do not assume a possible pivot establishes exploitability or escalate into unauthorized environments.
+
+**Deliverable:** Verified attack-path graph with maximum safely demonstrated impact.
+
+**14**
+
+## **Continuous learning and differential reconnaissance**
+
+Monitor allowed assets for new services, changed bundles, new API routes, changed authentication behavior and updated dependencies.
+
+Feed validated discoveries, false positives and new naming patterns into future runs.
+
+**Deliverable:** Change-driven recon queue and regression tests.
+
+**15**
+
+## **Coverage audit and report readiness**
+
+Determine exactly what was tested, under which conditions, at which version, and what remains untested.
+
+Cross-check any finding against the prior-findings ledger and public disclosures. Preserve minimal reproducible evidence, impact assessment and remediation guidance.
+
+**Deliverable:** Auditable coverage report with explicit unresolved gaps.
+
+## **5. Specific upgrades for Next.js, CSP and JavaScript mining**
+
+Your suggestions about `nextr4y` and `csprecon` are worth keeping, but they require careful interpretation.
+
+[Making a custom 404 page in Next.js - DEV Community](https://images.openai.com/static-rsc-4/bLlalbNp6jrlR_MDbXrZboKQVewUYbl540tPaxrKHfeYhkUuIbcY24EuZwqdvoz2T6syE51AVhW2nzEAnbXMhFU1S9FS9hfRUHcmE0rqe4-MftFGYbc3hxELPbunRQ4RO1h7brQUYFBkCbuY4CGkHzzUDPnQR728ILI1Y17qp2M?purpose=inline)
+
+[**nextr4y**](https://github.com/rodrigopv/nextr4y?utm_source=chatgpt.com)
+
+The project documents Next.js detection, build and route mapping, asset discovery, version fingerprinting, and JSON output.
+
+It should supplement—not replace—observed runtime route discovery. Next.js routing differs across versions and router architectures. A manifest may expose useful routes without representing every backend or application route, and a listed route may not be reachable or authorized.
+
+[image](https://www.google.com/s2/favicons?domain=https://pkg.go.dev\&sz=32)
+
+Go Packages
+
+[Content-Security-Policy Headers: Application Security | Post Affiliate Pro](https://images.openai.com/static-rsc-4/NJGNeYCt5KRANZ6u7FdDiIhlEs9FI535MEScu-KUa-imTO_OZUe1IZdX5bQ30XKhEEgg8ml6bnoF_b3UP33fy85mTwgkXwbRnIVVyPKi6JRD6NKSAOOXCgyCCL-LpkP3-FUUYQ-gME0yl1kz8cuEHr4RKQVXtjfxozHzaCDO_PM?purpose=inline)
+
+[**csprecon**](https://github.com/edoardottt/csprecon?utm_source=chatgpt.com)
+
+This tool extracts possible domain relationships from Content Security Policy information.
+
+Classify discovered domains as first-party, third-party, service provider, shared hosting, CDN, or unknown. Review their relevance, but never automatically probe them merely because an in-scope application trusts them.
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub
+
+### **JavaScript mining should become a proper pipeline**
+
+\#chatgpt-mermaid-\_r_2o4\_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-\_r_2o4\_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_2o4\_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_2o4\_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-\_r_2o4\_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_2o4\_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-\_r_2o4\_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-\_r_2o4\_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-\_r_2o4\_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-\_r_2o4\_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-\_r_2o4\_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-\_r_2o4\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_2o4\_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_2o4\_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-\_r_2o4\_ p{margin:0;}#chatgpt-mermaid-\_r_2o4\_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_2o4\_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_2o4\_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_2o4\_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-\_r_2o4\_ .label text,#chatgpt-mermaid-\_r_2o4\_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_2o4\_ .node rect,#chatgpt-mermaid-\_r_2o4\_ .node circle,#chatgpt-mermaid-\_r_2o4\_ .node ellipse,#chatgpt-mermaid-\_r_2o4\_ .node polygon,#chatgpt-mermaid-\_r_2o4\_ .node path{fill:rgb(19, 33, 54);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-\_r_2o4\_ .rough-node .label text,#chatgpt-mermaid-\_r_2o4\_ .node .label text,#chatgpt-mermaid-\_r_2o4\_ .image-shape .label,#chatgpt-mermaid-\_r_2o4\_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-\_r_2o4\_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-\_r_2o4\_ .rough-node .label,#chatgpt-mermaid-\_r_2o4\_ .node .label,#chatgpt-mermaid-\_r_2o4\_ .image-shape .label,#chatgpt-mermaid-\_r_2o4\_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-\_r_2o4\_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-\_r_2o4\_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_2o4\_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_2o4\_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-\_r_2o4\_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-\_r_2o4\_ .edgeLabel{background-color:rgb(14, 14, 14);text-align:center;}#chatgpt-mermaid-\_r_2o4\_ .edgeLabel p{background-color:rgb(14, 14, 14);}#chatgpt-mermaid-\_r_2o4\_ .edgeLabel rect{opacity:0.5;background-color:rgb(14, 14, 14);fill:rgb(14, 14, 14);}#chatgpt-mermaid-\_r_2o4\_ .labelBkg{background-color:rgba(14, 14, 14, 0.5);}#chatgpt-mermaid-\_r_2o4\_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-\_r_2o4\_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_2o4\_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_2o4\_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-\_r_2o4\_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_2o4\_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-\_r_2o4\_ .icon-shape,#chatgpt-mermaid-\_r_2o4\_ .image-shape{background-color:rgb(14, 14, 14);text-align:center;}#chatgpt-mermaid-\_r_2o4\_ .icon-shape p,#chatgpt-mermaid-\_r_2o4\_ .image-shape p{background-color:rgb(14, 14, 14);padding:2px;}#chatgpt-mermaid-\_r_2o4\_ .icon-shape .label rect,#chatgpt-mermaid-\_r_2o4\_ .image-shape .label rect{opacity:0.5;background-color:rgb(14, 14, 14);fill:rgb(14, 14, 14);}#chatgpt-mermaid-\_r_2o4\_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-\_r_2o4\_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-\_r_2o4\_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].node rect,#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].cluster rect,#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-\_r_2o4\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-\_r_2o4\_-gradient);stroke-width:1px;}#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-\_r_2o4\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-\_r_2o4\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_2o4\_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-\_r_2o4\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_2o4\_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_2o4\_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_2o4\_ .node tspan[font-weight="normal"],#chatgpt-mermaid-\_r_2o4\_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-\_r_2o4\_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-\_r_2o4\_ .node rect,#chatgpt-mermaid-\_r_2o4\_ .node circle,#chatgpt-mermaid-\_r_2o4\_ .node ellipse,#chatgpt-mermaid-\_r_2o4\_ .node polygon,#chatgpt-mermaid-\_r_2o4\_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-\_r_2o4\_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-\_r_2o4\_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-\_r_2o4\_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-\_r_2o4\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_2o4\_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Authorized application assetsBrowser-observed scripts anddynamic importsFramework manifests andservice workersAccessible source mapsDeduplicate by content hashParse routes, API calls and dataflowsAssociate code with productand buildCorrelate with actual runtimeobservationsPrioritized research hypothesesRecorded validation results
+
+Extraction should cover these categories:
+
+| Category                 | What to record                                                       |
+| ------------------------ | -------------------------------------------------------------------- |
+| Routes                   | Pages, API route references, hidden navigation, feature-gated routes |
+| Inputs                   | Query parameters, form fields, JSON keys, header construction        |
+| Authentication           | OAuth clients, token storage and exchange, session flow references   |
+| Data objects             | Identifiers, resource schemas, tenant and organization references    |
+| Security-sensitive flows | Redirects, downloads, uploads, imports, messaging, URL fetches       |
+| Client-side execution    | DOM sources and sinks, `postMessage`, dynamic HTML generation        |
+| Cloud references         | Service endpoints, storage references and integration metadata       |
+| Build metadata           | Framework version indicators, bundle hashes, source maps, flags      |
+| Potential secrets        | Suspected credentials or tokens, with redacted evidence              |
+| Dependencies             | Libraries and components for version-specific research               |
+
+An exposed source map can materially improve understanding of original source structure when it includes usable source content. Still, a suspected secret or internal hostname is not automatically a vulnerability. Its validity, exposure implications, ownership and permitted handling matter.
+
+**The critical upgrade:** Every discovered route or API reference becomes a graph entry with its originating bundle, observed runtime status, authentication context and verification state.
+
+## **6. Vulnerability research coverage: the test families you need**
+
+Rather than claim that any fixed list includes every possible attack, build a living corpus covering the following families and their product-specific variants.
+
+| Family                              | Research coverage                                                                                          |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Authentication                      | Login, registration, password reset, MFA, recovery, magic links, federation                                |
+| Sessions                            | Token lifecycle, logout, refresh, invalidation, device sessions, cookie boundaries                         |
+| Authorization                       | BOLA/IDOR, BFLA, property-level authorization, roles, tenants, delegated permissions                       |
+| Account and organization management | Invitations, ownership transfers, membership changes, recovery, account deletion                           |
+| OAuth/OIDC/SAML                     | Redirect trust, client configuration, state/nonce handling, identity mapping, federation                   |
+| Cross-product identity              | Shared SSO, partner identities, service accounts, role propagation                                         |
+| Browser and frontend                | Reflected/stored/DOM XSS, DOM clobbering, prototype pollution, client-side trust                           |
+| Cross-origin and messaging          | CSRF, CORS, `postMessage`, clickjacking, origin validation                                                 |
+| Input and server processing         | SQLi, NoSQLi, SSTI, command injection, unsafe deserialization, XML handling                                |
+| Files                               | Uploads, downloads, traversal, LFI, filename handling, archive extraction, document conversion             |
+| Server-side URL processing          | SSRF, unsafe redirects, remote imports, webhook and callback trust                                         |
+| HTTP infrastructure                 | Request parsing differences, request smuggling, cache poisoning, routing and normalization inconsistencies |
+| APIs                                | REST, GraphQL, SOAP, gRPC, version drift, overexposed fields, missing function authorization               |
+| WebSockets and event systems        | Connection authentication, channel authorization, subscriptions, event ownership                           |
+| Business logic                      | Pricing, refunds, discounts, rewards, transfers, settlement, accounting, limits                            |
+| Concurrency                         | Race conditions, replay handling, idempotency, inconsistent state transitions                              |
+| Cloud                               | Object-storage permissions, public deployments, IAM boundaries, signed URLs, exposed management services   |
+| Secrets and configuration           | Exposed credentials, debug features, configuration disclosure, key lifecycle                               |
+| Supply chain                        | Vulnerable dependencies, build tools, third-party scripts, package and artifact trust                      |
+| Mobile                              | API trust, local credential handling, deep links, embedded service configuration                           |
+| Infrastructure and services         | Exposed network services, TLS behavior, default configurations, unmaintained systems                       |
+| Availability and resource controls  | Rate limiting, expensive API operations, resource consumption—using non-disruptive assessment methods      |
+| New vulnerability research          | Source/sink tracing, parser inconsistencies, framework edge cases, cross-component assumptions             |
+
+OWASP API Security Top 10 specifically supports prioritizing object-level, function-level and property-level authorization, as well as sensitive business flows and unsafe API consumption.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://api-security.owasp.org\&sz=32)
+
+OWASP API Security Top 10
+
+
+
+For every family, create **applicability checks before test cases**. For example, GraphQL testing is irrelevant when the product has no GraphQL surface; a payment-state machine deserves more investigation when the product actually handles money.
+
+### **How to treat zero-days and CVEs**
+
+You cannot enumerate every unknown zero-day or infer exploitability from a product name alone.
+
+Use two distinct processes:
+
+**Known vulnerabilities:** Establish the deployed product, version, configuration, advisory applicability, required preconditions, and whether the relevant path is reachable. Prioritize with contextual severity, public exploitation intelligence and programs' eligibility rules. FIRST's EPSS supplies a 30-day exploitation-likelihood estimate, not proof that the target is vulnerable.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.first.org\&sz=32)
+
+first.org
+
+
+
+**Novel vulnerabilities:** Identify an implementation assumption that may be incorrect, isolate it in source or a controlled reproduction, derive testable hypotheses, and validate the distinct root cause. Orange Tsai and James Kettle's work provides strong examples of this research-driven approach.
+
+Avoid treating a Nuclei match, dependency fingerprint or scanner-generated explanation as a proven vulnerability.
+
+## **7. The attack-surface graph I would build**
+
+This becomes the central database around which your recon system operates.
+
+Organization
+
+Product
+
+Domain
+
+Service
+
+Endpoint
+
+Identity
+
+Data object
+
+Dependency
+
+Hypothesis
+
+Relationships: owns · hosts · routes-to · authenticates-with · reads · writes · trusts · depends-on · tested-by · observed-in
+
+Each node should contain source provenance, scope eligibility, confidence, discovery time, last verification time, technical version when known, associated evidence and current investigation status.
+
+Each edge should have an evidence source. The graph should distinguish **observed relationships** from **inferred relationships**.
+
+That distinction becomes crucial when investigating a potential chain: an inferred trust relationship is a research lead, not proof of an exploitable path.
+
+### **Example investigation record**
+
+```
+hypothesis_id: H-0042
+product: billing
+asset_scope: verified-in-scope
+endpoint: /api/invoices/{id}
+surface: authenticated-api
+
+identity_context:
+  role: organization-member
+  tenant: test-tenant-a
+  object_owner: test-tenant-b
+
+hypothesis:
+  class: BOLA
+  cwe: CWE-639
+  expected_control: tenant ownership enforced
+
+status: not-tested
+evidence: []
+reproduction: null
+impact: unproven
+novelty: unresolved
+next_action: controlled cross-tenant authorization comparison
+```
+
+No record should move to `confirmed` merely because an AI system predicts that a vulnerability exists.
+
+## **8. An actionable toolchain**
+
+These are tool choices, not claims that I have executed them against a target.
+
+| Stage                            | Tools and sources                                               | Output                                   |
+| -------------------------------- | --------------------------------------------------------------- | ---------------------------------------- |
+| Passive domains                  | Subfinder, Amass, CT logs, passive DNS                          | Candidate hostnames                      |
+| DNS validation                   | dnsx, MassDNS                                                   | Resolution history and current state     |
+| HTTP services                    | httpx, httprobe                                                 | Verified HTTP services                   |
+| Visual classification            | Playwright, Gowitness                                           | Screenshots and application fingerprints |
+| Historical paths                 | gau, waybackurls, archive indexes                               | Historic URLs and parameters             |
+| Crawling                         | Katana, browser automation, Burp/ZAP                            | Observed navigation and requests         |
+| Content discovery                | ffuf, feroxbuster, Kiterunner                                   | Candidate routes within approved scope   |
+| Parameter intelligence           | Arjun, proxy traffic analysis                                   | Observed and candidate parameters        |
+| JavaScript                       | JSluice, LinkFinder, AST analysis, source-map review            | Routes, APIs and data-flow leads         |
+| Next.js                          | nextr4y, manifest inspection                                    | Build-aware route candidates             |
+| CSP intelligence                 | csprecon                                                        | Trust relationship candidates            |
+| Secrets and dependency review    | Gitleaks, Trivy, OSV, vendor advisories                         | Exposure and applicability leads         |
+| Controlled security verification | Burp Suite, OWASP ZAP, reviewed Nuclei templates                | Recorded test results                    |
+| Manual deep research             | Source review, isolated test environments, debuggers            | Root-cause hypotheses                    |
+| Orchestration                    | Task queue, relational/graph database, versioned evidence store | Investigation history                    |
+
+Not every tool should run on every target. Select tools using the actual technology, available authorization and program restrictions.
+
+## **9. Agent orchestration: reproduce the useful part of XBOW**
+
+You do not need thousands of workers. You need a coordinator that avoids duplicate effort, enforces testing boundaries and routes promising questions to the appropriate investigation process.
+
+I would define six functional agent roles.
+
+1
+
+**Scope guardian**
+
+Verifies every planned action against authorization, exclusions, rates and allowed impact
+
+2
+
+**Discovery mapper**
+
+Ingests sources, merges candidates and updates the asset graph
+
+3
+
+**Application analyst**
+
+Maps runtime behavior, identities, objects, business flows and data boundaries
+
+4
+
+**Research coordinator**
+
+Scores hypotheses, allocates budgets and chooses the next investigation
+
+5
+
+**Evidence validator**
+
+Independently reproduces suspected findings with safe controls
+
+6
+
+**Novelty auditor**
+
+Compares proposed findings with prior research and public disclosures
+
+An investigator should receive a narrow mission such as understanding one authorization boundary, not a vague task to exploit everything on a domain.
+
+### **Research-priority calculator**
+
+This is an illustrative planning model, not a scientifically validated prediction of bounty success.
+
+**Hypothesis priority**
+
+Illustrative relative score
+
+# **100/100**
+
+Potential impact
+
+5/5
+
+Technical plausibility
+
+5/5
+
+Novelty
+
+5/5
+
+Evidence strength
+
+5/5
+
+Investigation effort
+
+5/5
+
+&#x20;Copy assessment
+
+Apply eligibility, safety and scope checks before scoring. A high-priority hypothesis does not authorize intrusive testing.
+
+## **10. How to establish that recon is genuinely complete enough**
+
+The strongest part of the new system should be the measurement of work actually performed.
+
+Track:
+
+| Metric                    | Meaning                                                           |
+| ------------------------- | ----------------------------------------------------------------- |
+| Scoped asset verification | Proportion of known in-scope candidates verified                  |
+| Discovery provenance      | Which independent sources contributed each asset                  |
+| Endpoint coverage         | Observed routes versus documented routes, by product              |
+| Authentication coverage   | Which roles and permission contexts have been assessed            |
+| Authorization coverage    | Verified role/action/object combinations                          |
+| Workflow coverage         | Mapped and tested state transitions                               |
+| Client-code coverage      | Observed bundle hashes and analyzed client assets                 |
+| Dependency confidence     | Components with evidence-backed version identification            |
+| Hypothesis resolution     | Confirmed, rejected, unresolved, blocked and not-applicable cases |
+| Reproduction quality      | Findings supported by independent evidence                        |
+| Novelty confidence        | Findings checked against relevant known root causes               |
+| Change latency            | Time between an observed change and its security review           |
+
+A useful status model is:
+
+Not discovered
+
+Discovered
+
+Mapped
+
+Tested
+
+Confirmed
+
+Rejected
+
+Unresolved
+
+Out of scope
+
+The system must never interpret `not tested` as `no vulnerability found`.
+
+Equally, a passing XSS test does not establish that XSS is impossible in every input, state, browser or application version.
+
+## **11. What I would prioritize first**
+
+**P0 — Multi-role, multi-tenant authorization**
+
+Establish complete user/object/action matrices for the highest-value products. This yields direct, testable security properties and supports deeper cross-product analysis.
+
+**P0 — Cross-product workflow and trust mapping**
+
+Identify where identity, payments, storage, administration, approvals or asynchronous operations cross service boundaries. These are especially useful places to investigate inconsistent assumptions.
+
+**P1 — Client and API source correlation**
+
+Analyze observed JavaScript, route definitions and API specifications together. Link source references to actual server behavior and build-version evidence.
+
+**P1 — Newly deployed and changed functionality**
+
+Run differential reconnaissance against the last verified inventory. Newly introduced behavior may offer useful research opportunities without rechecking every unchanged endpoint.
+
+**P1 — Technology-specific implementation research**
+
+Select one sufficiently understood framework, integration, or shared component and investigate its assumptions in a controlled environment. This is more credible for discovering novel flaws than simply increasing CVE scan volume.
+
+**P2 — Generic wide scanning**
+
+Keep broad scanning as a background discovery and triage activity, subject to program rules. Do not allow it to consume the time needed for deeper application analysis.
+
+### **The operating cadence**
+
+A practical cycle is to start each engagement with scope and prior-finding checks, run passive discovery, quickly establish product coverage, then perform hands-on workflow and authorization mapping.
+
+Continue automated monitoring while focused hypotheses are investigated. After each validated observation, update the graph, identify related variants, reassess priorities and recheck novelty. Repeat the cycle when the application changes.
+
+## **12. The final methodology standard**
+
+Your revised reconnaissance principle should be:
+
+> **Reconnaissance is the continuous, evidence-driven reconstruction of an authorized target's products, assets, identities, objects, state transitions, dependencies and trust boundaries.**
+>
+> Every observation must be traceable to its source. Every plausible security weakness must become a bounded, testable hypothesis. Every reported finding must survive independent verification, impact assessment and deduplication. Every untested assumption must remain explicitly visible.
+
+The research does not support a claim that any person, tool or AI system has a perfect reconnaissance methodology. This proposed system is an advanced synthesis, not a measured world-best implementation.
+
+**What has actually been completed here:** public methodology research across ten leading practitioners, XBOW architecture research, a comparison with your supplied workflow, and a redesigned end-to-end recon framework. No target-specific scanning, JavaScript extraction, vulnerability exploitation or zero-day validation was performed in this response.
+
+The next meaningful benchmark is to implement this on one explicitly authorized, paid bounty target and measure discovery coverage, unique hypotheses, independently reproduced findings, time spent and duplicates. That will reveal which parts of the methodology truly outperform your current process.
+
+For the technical foundations, use the [OWASP Web Security Testing Guide](https://wstg.owasp.org/?utm_source=chatgpt.com), [OWASP API Security Top 10](https://api-security.owasp.org/?utm_source=chatgpt.com), and [OWASP ASVS 5.0](https://asvs.owasp.org/?utm_source=chatgpt.com) alongside the primary research sources above.

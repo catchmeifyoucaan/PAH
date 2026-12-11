@@ -1,0 +1,947 @@
+// open-kritt Prisma schema.
+// Maps the EXISTING database created by database/init/001_*.sql and 002_*.sql.
+// We do not use Prisma Migrate to create these tables (the SQL init owns the DDL,
+// including the dedicated `workflows` schema and the LIST-partitioned step_results
+// table). This schema only describes the tables so the client can query them.
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["multiSchema"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["public", "workflows"]
+}
+
+model DefensiveReview {
+  id             String    @id @db.Uuid
+  kind           String
+  target         Json
+  artifacts      Json      @default("[]")
+  checkpoints    Json      @default("{}")
+  modelProvider  String    @default("local") @map("model_provider")
+  model          String?
+  status         String    @default("queued")
+  stage          Int       @default(0)
+  reason         String?
+  revision       Int       @default(0)
+  stageAttempts  Int       @default(0) @map("stage_attempts")
+  budgetSeconds  Int       @map("budget_seconds")
+  budgetTokens   Int       @map("budget_tokens")
+  spentMs        Int       @default(0) @map("spent_ms")
+  spentTokens    Int       @default(0) @map("spent_tokens")
+  leaseToken     String?   @map("lease_token") @db.Uuid
+  leaseStartedAt DateTime? @map("lease_started_at") @db.Timestamptz(6)
+  leaseUntil     DateTime? @map("lease_until") @db.Timestamptz(6)
+  acceptance     Json?
+  insertedAt     DateTime  @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, updatedAt, leaseUntil], map: "defensive_reviews_queue_idx")
+  @@map("defensive_reviews")
+  @@schema("public")
+}
+
+/// A single AI prompt + its declared output JSON schema. Steps are chained into
+/// workflows via llm_workflows.step_ids.
+model Step {
+  id           BigInt   @id @default(autoincrement())
+  content      String
+  outputFormat String   @map("output_format")
+  name         String?
+  depth        Int
+  multiOutput  Boolean  @map("multi_output")
+  // When true, depth runs one agent over the whole previous-depth output array.
+  consumesAll  Boolean  @default(false) @map("consume_all_previous")
+  isLastStep   Boolean  @map("is_last_step")
+  outputTable  String   @default("workflows.step_results") @map("output_table")
+  insertedAt   DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("steps")
+  @@schema("public")
+}
+
+/// A post-script: runs once per finding. References reserved context + finding keys only.
+model PostScript {
+  id              BigInt   @id @default(autoincrement())
+  content         String
+  outputFormat    String   @map("output_format")
+  name            String
+  description     String?
+  targetProfile   String   @default("all") @map("target_profile")
+  managedBy       String?  @map("managed_by")
+  resourceVersion Int      @default(1) @map("resource_version")
+  sourceRevision  String?  @map("source_revision")
+  contentHash     String?  @map("content_hash")
+  stale           Boolean  @default(false)
+  insertedAt      DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("post_scripts")
+  @@schema("public")
+}
+
+/// Reusable agent instructions materialized into each selected scan's agent home.
+model AgentSkill {
+  id              BigInt   @id @default(autoincrement())
+  slug            String   @unique
+  name            String
+  description     String?
+  content         String
+  sourceUrl       String?  @map("source_url")
+  licenseSpdx     String?  @map("license_spdx")
+  attribution     String?
+  targetProfile   String   @default("all") @map("target_profile")
+  managedBy       String?  @map("managed_by")
+  resourceVersion Int      @default(1) @map("resource_version")
+  sourceRevision  String?  @map("source_revision")
+  contentHash     String?  @map("content_hash")
+  stale           Boolean  @default(false)
+  insertedAt      DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("agent_skills")
+  @@schema("public")
+}
+
+/// Reusable severity-ranking rule sets. Selected rankers are concatenated with
+/// the per-scan custom rules into scans.severity_ranker at scan-creation time.
+model SeverityRanker {
+  id              BigInt   @id @default(autoincrement())
+  name            String
+  description     String?
+  content         String
+  targetProfile   String   @default("all") @map("target_profile")
+  managedBy       String?  @map("managed_by")
+  resourceVersion Int      @default(1) @map("resource_version")
+  sourceRevision  String?  @map("source_revision")
+  contentHash     String?  @map("content_hash")
+  stale           Boolean  @default(false)
+  insertedAt      DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("severity_rankers")
+  @@schema("public")
+}
+
+/// Cached provider model lists. OpenRouter remains free-form and is not stored
+/// here; Codex and Claude use these entries to constrain scan creation.
+model ModelCatalog {
+  provider     String    @id
+  models       Json      @default("[]")
+  defaultModel String?   @map("default_model")
+  fetchedAt    DateTime? @map("fetched_at") @db.Timestamptz(6)
+  lastError    String?   @map("last_error")
+  updatedAt    DateTime? @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("model_catalogs")
+  @@schema("public")
+}
+
+/// A queued natural-language request to generate a workflow or post-script draft.
+/// The engine owns execution fields; a completed result remains a draft until the
+/// user explicitly persists it through the corresponding resource API.
+model Generation {
+  id               BigInt    @id @default(autoincrement())
+  kind             String
+  request          String
+  model            String
+  modelProvider    String    @map("model_provider")
+  harness          String
+  thinkingEffort   String    @default("medium") @map("thinking_effort")
+  status           String    @default("pending")
+  result           Json?
+  error            String?
+  validationErrors Json?     @map("validation_errors")
+  rawTokenUsage    Json?     @map("raw_token_usage")
+  codexSessionId   String?   @map("codex_session_id")
+  runStartedAt     DateTime? @map("run_started_at") @db.Timestamptz(6)
+  completedAt      DateTime? @map("completed_at") @db.Timestamptz(6)
+  insertedAt       DateTime  @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, insertedAt], map: "generations_status_inserted_at_idx")
+  @@map("generations")
+  @@schema("public")
+}
+
+/// A reusable scan blueprint: an ordered set of step ids.
+model Workflow {
+  id              BigInt   @id @default(autoincrement())
+  stepIds         BigInt[] @default([]) @map("step_ids")
+  name            String
+  description     String?
+  // Distinct {{extra.<key>}} sub-keys referenced across this workflow's steps.
+  extra           String[] @default([])
+  targetProfile   String   @default("all") @map("target_profile")
+  managedBy       String?  @map("managed_by")
+  resourceVersion Int      @default(1) @map("resource_version")
+  sourceRevision  String?  @map("source_revision")
+  contentHash     String?  @map("content_hash")
+  stale           Boolean  @default(false)
+  insertedAt      DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("llm_workflows")
+  @@schema("public")
+}
+
+/// A run of a workflow against a repository.
+model Scan {
+  id                  BigInt                  @id @default(autoincrement())
+  workflowId          BigInt                  @map("workflow_id")
+  postScriptId        BigInt                  @map("post_script_id")
+  insertedAt          DateTime                @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt           DateTime                @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  repoFull            String                  @map("repo_full")
+  repoKind            String?                 @map("repo_kind") // remote | local | web
+  commitSha           String                  @map("commit_sha")
+  repoScope           String                  @map("repo_scope")
+  targetKind          String                  @default("repository") @map("target_kind") // repository | web_app | domain | domain_list
+  targetSpec          Json?                   @map("target_spec") // { kind, entries, start_urls }
+  scopePolicy         Json?                   @map("scope_policy") // live-target tri-state scope + limits
+  dependencies        String[]                @map("dependencies") // legacy: addresses/names of each dependency
+  dependenciesDetail  Json?                   @map("dependencies_detail") // [{ kind, repo_full, commit_sha }]
+  agentSkillIds       BigInt[]                @default([]) @map("agent_skill_ids")
+  configuration       Json                    @map("configuration")
+  model               String
+  modelProvider       String                  @default("openrouter") @map("model_provider") // codex, claude, openrouter
+  harness             String
+  thinkingEffort      String?                 @map("thinking_effort") // default, low, medium, high, xhigh, max, ultra
+  status              String // queued, pending, prewarming_cache, running, rate_limited, paused, post_processing, completed, stopped, failed
+  config              Json // legacy compatibility JSON; scan columns are authoritative
+  scopes              Json // must include: files, lines
+  reasoning           Json?
+  jobLimit            Int?                    @map("job_limit")
+  jobsStarted         Int                     @default(0) @map("jobs_started")
+  lastResumedAt       DateTime?               @map("last_resumed_at") @db.Timestamptz(6)
+  // Concatenated severity-ranking rules (pre-built rankers + per-scan custom rules).
+  severityRanker      String?                 @map("severity_ranker")
+  // Optional values for the workflow's expected {{extra.<key>}} keys.
+  extra               Json?
+  // Optional free-form scan metadata for executor/UI features.
+  extras              Json?
+  // PAH campaigns for this scan
+  pahCampaigns        PahCampaign[]
+  pahArtifacts        PahArtifact[]
+  pahProgramSnapshots PahProgramSnapshot[]
+  pahBenchmarkRuns    PahBenchmarkRun[]
+  targets             ScanTarget[]
+  httpEndpoints       HttpEndpoint[]
+  webCampaign         WebCampaign?
+  webTasks            WebTask[]
+  webAgentEvents      WebAgentEvent[]
+  webExecutionLeases  WebScanExecutionLease[]
+  authProfiles        ScanAuthProfile[]
+  escalationCases     FindingEscalationCase[]
+  artifacts           ScanArtifact[]
+
+  @@index([status], map: "scans_status_idx")
+  @@index([insertedAt(sort: Desc)], map: "scans_inserted_at_idx")
+  @@index([updatedAt(sort: Desc), id(sort: Desc)], map: "scans_updated_at_id_idx")
+  @@map("scans")
+  @@schema("public")
+}
+
+/// File-backed scan evidence stored below ENGINE_DATA_DIR/scans/<scan_id>/evidence.
+model ScanArtifact {
+  id           BigInt   @id @default(autoincrement())
+  scanId       BigInt   @map("scan_id")
+  scan         Scan     @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  artifactType String   @map("artifact_type")
+  relativePath String   @map("relative_path")
+  sha256       String
+  sizeBytes    BigInt   @map("size_bytes")
+  metadata     Json     @default("{}")
+  insertedAt   DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([scanId, relativePath], map: "scan_artifacts_scan_path_key")
+  @@index([scanId, artifactType, insertedAt], map: "scan_artifacts_scan_type_idx")
+  @@map("scan_artifacts")
+  @@schema("public")
+}
+
+/// A confirmed/triaged finding. json_answer holds 8 required keys plus optional exploitable.
+/// Extended with PAH state machine columns for artifact-backed promotion.
+model Vulnerability {
+  id                          BigInt          @id @default(autoincrement())
+  scanId                      BigInt          @map("scan_id")
+  workflowId                  BigInt          @map("workflow_id")
+  scanMetadataId              BigInt          @map("scan_metadata_id")
+  prevId                      BigInt          @map("prev_id")
+  jsonAnswer                  Json?           @map("json_answer")
+  postScriptAnswer            Json?           @map("post_script_answer")
+  insertedAt                  DateTime        @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt                   DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  prevTable                   String?         @map("prev_table")
+  comments                    String?
+  interesting                 BigInt?
+  reviewStatus                String          @default("unreviewed") @map("review_status")
+  reviewRevision              Int             @default(0) @map("review_revision")
+  findingReviews              FindingReview[]
+  repeatRun                   Int?            @map("repeat_run")
+  rank                        Int?
+  dedupeRunId                 Decimal?        @map("dedupe_run_id")
+  dedupeModel                 String?         @map("dedupe_model")
+  dedupeIsCanonical           Boolean?        @map("dedupe_is_canonical")
+  dedupeCanonicalId           BigInt?         @map("dedupe_canonical_id")
+  dedupeClusterId             String?         @map("dedupe_cluster_id")
+  dedupeReason                String?         @map("dedupe_reason")
+  bountyRankResponse          Json?           @map("bounty_rank_response")
+  bountyRank                  Int?            @map("bounty_rank")
+  bountyRankImpactLevel       String?         @map("bounty_rank_impact_level")
+  bountyRankMinimumReward     BigInt?         @map("bounty_rank_minimum_reward")
+  bountyRankMaximumReward     BigInt?         @map("bounty_rank_maximum_reward")
+  bountyRankReasoning         String?         @map("bounty_rank_reasoning")
+  rankRootBug                 String?         @map("rank_root_bug")
+  bountyRankMissingFromPrompt String?         @map("bounty_rank_missing_from_prompt")
+  bountyRankTotalIssues       Int?            @map("bounty_rank_total_issues")
+  bountyRankRunId             BigInt?         @map("bounty_rank_run_id")
+  bountyRankModel             String?         @map("bounty_rank_model")
+  bountyRankTs                DateTime?       @map("bounty_rank_ts") @db.Timestamptz(6)
+
+  // PAH state machine fields
+  pahState            String?                 @default("candidate") @map("pah_state")
+  pahStateArtifact    Json?                   @map("pah_state_artifact")
+  pahStateHistory     Json                    @default("[]") @map("pah_state_history")
+  pahChainId          BigInt?                 @map("pah_chain_id")
+  pahChain            PahChain?               @relation(fields: [pahChainId], references: [id])
+  pahRuntimeResult    Json?                   @map("pah_runtime_result")
+  pahProductionPath   Json?                   @map("pah_production_path")
+  pahReportability    Json?                   @map("pah_reportability")
+  pahPayability       Json?                   @map("pah_payability")
+  pahProgramSlug      String?                 @map("pah_program_slug")
+  pahStateArtifactId  BigInt?                 @map("pah_state_artifact_id")
+  pahVerifiedArtifact PahArtifact?            @relation("VulnerabilityStateArtifact", fields: [pahStateArtifactId], references: [id])
+  pahArtifacts        PahArtifact[]           @relation("VulnerabilityArtifacts")
+  escalationCases     FindingEscalationCase[]
+
+  @@index([scanId], map: "vulnerabilities_scan_id_idx")
+  @@index([scanId, rank], map: "vulnerabilities_rank_idx")
+  @@index([scanId, dedupeIsCanonical, dedupeCanonicalId], map: "vulnerabilities_dedupe_idx")
+  @@index([scanId, bountyRank], map: "vulnerabilities_bounty_rank_idx")
+  @@index([pahState], map: "vulnerabilities_pah_state_idx")
+  @@index([pahChainId], map: "vulnerabilities_pah_chain_id_idx")
+  @@index([pahStateArtifactId], map: "vulnerabilities_pah_state_artifact_idx")
+  @@map("vulnerabilities")
+  @@schema("workflows")
+}
+
+model FindingReview {
+  vulnerabilityId BigInt        @map("vulnerability_id")
+  vulnerability   Vulnerability @relation(fields: [vulnerabilityId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  revision        Int
+  status          String
+  rationale       String
+  recordedAt      DateTime      @default(now()) @map("recorded_at") @db.Timestamptz(6)
+
+  @@id([vulnerabilityId, revision])
+  @@map("finding_reviews")
+  @@schema("workflows")
+}
+
+model VulnerabilityEnrichment {
+  id              BigInt   @id @default(autoincrement())
+  scanId          BigInt   @map("scan_id")
+  vulnerabilityId BigInt   @map("vulnerability_id")
+  postScriptId    BigInt   @map("post_script_id")
+  postScriptName  String   @map("post_script_name")
+  result          Json?
+  stub            Boolean  @default(false)
+  stubExplanation String?  @map("stub_explanation")
+  insertedAt      DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([vulnerabilityId, postScriptId], map: "vulnerability_enrichments_vulnerability_id_post_script_id_key")
+  @@index([scanId], map: "vulnerability_enrichments_scan_idx")
+  @@index([vulnerabilityId], map: "vulnerability_enrichments_vulnerability_idx")
+  @@map("vulnerability_enrichments")
+  @@schema("workflows")
+}
+
+/// Raw per-step output. LIST-partitioned by partition_key = `{scan_id}-{step_depth}`.
+model StepResult {
+  id           BigInt   @default(autoincrement())
+  stepId       BigInt   @map("step_id")
+  scanId       BigInt   @map("scan_id")
+  workflowId   BigInt   @map("workflow_id")
+  insertedAt   DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  partitionKey String   @map("partition_key")
+  prevId       BigInt?  @map("prev_id")
+  prevTable    String?  @map("prev_table")
+  repeatRun    Int?     @map("repeat_run")
+  jsonAnswer   Json?    @map("json_answer")
+
+  @@id([partitionKey, id])
+  @@index([partitionKey], map: "step_results_partition_key_idx")
+  @@index([scanId, stepId, repeatRun, prevTable, prevId], map: "step_results_scan_lineage_idx")
+  @@map("step_results")
+  @@schema("workflows")
+}
+
+/// Per-step run telemetry (timing, token usage, etc.).
+model StepMetadata {
+  id                        BigInt    @id @default(autoincrement())
+  scanId                    BigInt    @map("scan_id")
+  workflowId                Decimal?  @map("workflow_id")
+  stepId                    BigInt    @map("step_id")
+  prevId                    BigInt?   @map("prev_id")
+  prevTable                 String?   @map("prev_table")
+  repeatRun                 Int?      @map("repeat_run")
+  status                    String?
+  phase                     String?
+  error                     String?
+  kind                      String    @default("step")
+  postProcessMetadataId     BigInt?   @map("post_process_metadata_id")
+  postScriptId              BigInt?   @map("post_script_id")
+  postScriptName            String?   @map("post_script_name")
+  vulnerabilityId           BigInt?   @map("vulnerability_id")
+  targetVulnerabilityIds    BigInt[]  @default([]) @map("target_vulnerability_ids")
+  batchIndex                Int?      @map("batch_index")
+  stub                      Boolean   @default(false)
+  stubExplanation           String?   @map("stub_explanation")
+  promptTemplate            String?   @map("prompt_template")
+  promptFilled              String?   @map("prompt_filled")
+  outputJson                Json?     @map("output_json")
+  checkedOutCommit          String?   @map("checked_out_commit")
+  runStartedAt              DateTime? @map("run_started_at") @db.Timestamptz(6)
+  runTimeMs                 Decimal?  @map("run_time_ms")
+  rawTokenUsage             Json?     @map("raw_token_usage")
+  tokenCountCachedInput     Json?     @map("token_count_cached_input")
+  tokenCountInput           Json?     @map("token_count_input")
+  tokenCountOutput          Json?     @map("token_count_output")
+  tokenCountReasoningOutput Json?     @map("token_count_reasoning_output")
+  tokenCountTotal           Json?     @map("token_count_total")
+  codexSessionId            String?   @map("codex_session_id")
+  codexSourceHome           String?   @map("codex_source_home")
+  codexAccountId            String?   @map("codex_account_id")
+  codexAccountEmail         String?   @map("codex_account_email")
+  subagentCount             Int?      @map("subagent_count")
+  model                     String?
+  harness                   String?
+  thinkingEffort            String?   @map("thinking_effort")
+  modelProvider             String?   @map("model_provider")
+  insertedAt                DateTime  @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt                 DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([scanId, stepId, repeatRun, prevTable, prevId, status], map: "step_metadata_scan_lineage_idx")
+  @@index([kind, scanId, status], map: "step_metadata_kind_scan_idx")
+  @@map("step_metadata")
+  @@schema("workflows")
+}
+
+model PostProcessMetadata {
+  id                        BigInt    @id @default(autoincrement())
+  scanId                    BigInt    @map("scan_id")
+  workflowId                BigInt?   @map("workflow_id")
+  postScriptId              BigInt?   @map("post_script_id")
+  postScriptName            String?   @map("post_script_name")
+  vulnerabilityId           BigInt?   @map("vulnerability_id")
+  kind                      String
+  batchIndex                Int?      @map("batch_index")
+  targetVulnerabilityIds    BigInt[]  @default([]) @map("target_vulnerability_ids")
+  status                    String
+  phase                     String?
+  error                     String?
+  promptTemplate            String?   @map("prompt_template")
+  promptFilled              String?   @map("prompt_filled")
+  outputJson                Json?     @map("output_json")
+  checkedOutCommit          String?   @map("checked_out_commit")
+  runStartedAt              DateTime? @map("run_started_at") @db.Timestamptz(6)
+  runTimeMs                 Decimal?  @map("run_time_ms")
+  rawTokenUsage             Json?     @map("raw_token_usage")
+  tokenCountCachedInput     Json?     @map("token_count_cached_input")
+  tokenCountInput           Json?     @map("token_count_input")
+  tokenCountOutput          Json?     @map("token_count_output")
+  tokenCountReasoningOutput Json?     @map("token_count_reasoning_output")
+  tokenCountTotal           Json?     @map("token_count_total")
+  codexSessionId            String?   @map("codex_session_id")
+  codexSourceHome           String?   @map("codex_source_home")
+  codexAccountId            String?   @map("codex_account_id")
+  codexAccountEmail         String?   @map("codex_account_email")
+  subagentCount             Int?      @map("subagent_count")
+  model                     String?
+  harness                   String?
+  thinkingEffort            String?   @map("thinking_effort")
+  modelProvider             String?   @map("model_provider")
+  insertedAt                DateTime  @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt                 DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([scanId, kind, status], map: "post_process_metadata_scan_idx")
+  @@index([vulnerabilityId, kind, postScriptId], map: "post_process_metadata_vulnerability_idx")
+  @@map("post_process_metadata")
+  @@schema("workflows")
+}
+
+/// Links a vulnerability to the post-script applied to it.
+model Triage {
+  id              BigInt   @id @default(autoincrement())
+  vulnerabilityId BigInt   @map("vulnerability_id")
+  postScriptId    BigInt   @map("post_script_id")
+  insertedAt      DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("triage")
+  @@schema("workflows")
+}
+
+// ───── PAH State Machine Extensions ─────
+
+/// PAH Campaign: top-level audit campaign container.
+model PahCampaign {
+  id              BigInt    @id @default(autoincrement())
+  scanId          BigInt    @map("scan_id")
+  scan            Scan      @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  mode            String // discovery | submission
+  status          String    @default("active") // active | completed | stopped | failed
+  config          Json      @default("{}")
+  coverageBacklog Json?     @map("coverage_backlog")
+  campaignReport  Json?     @map("campaign_report")
+  startedAt       DateTime  @default(now()) @map("started_at") @db.Timestamptz(6)
+  completedAt     DateTime? @map("completed_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  chains           PahChain[]
+  targets          PahTarget[]
+  artifacts        PahArtifact[]
+  programSnapshots PahProgramSnapshot[]
+
+  @@index([scanId], map: "pah_campaigns_scan_idx")
+  @@index([status], map: "pah_campaigns_status_idx")
+  @@map("pah_campaigns")
+  @@schema("public")
+}
+
+/// Persistent, target-scoped triage work for one finding.
+model FindingEscalationCase {
+  id                  BigInt                  @id @default(autoincrement())
+  scanId              BigInt                  @map("scan_id")
+  scan                Scan                    @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  vulnerabilityId     BigInt                  @map("vulnerability_id")
+  vulnerability       Vulnerability           @relation(fields: [vulnerabilityId], references: [id], onDelete: Cascade)
+  status              String                  @default("pending") // pending | running | paused | completed | blocked | cancelled | failed
+  phase               String                  @default("reproduce")
+  frozenScope         Json                    @map("frozen_scope")
+  scopeSha256         String                  @map("scope_sha256")
+  targetSnapshot      Json                    @map("target_snapshot")
+  modelSnapshot       Json                    @default("{}") @map("model_snapshot")
+  identityLabels      Json                    @default("[]") @map("identity_labels")
+  identitySnapshot    Json                    @default("[]") @map("identity_snapshot")
+  originalEvidenceIds Json                    @default("[]") @map("original_evidence_ids")
+  budget              Json                    @default("{}")
+  counters            Json                    @default("{}")
+  technicalSeverity   String?                 @map("technical_severity")
+  programEligibility  String?                 @map("program_eligibility")
+  submissionReadiness String?                 @map("submission_readiness")
+  reviewerAssessment  Json?                   @map("reviewer_assessment")
+  stopReason          String?                 @map("stop_reason")
+  startedAt           DateTime?               @map("started_at") @db.Timestamptz(6)
+  lastResumedAt       DateTime?               @map("last_resumed_at") @db.Timestamptz(6)
+  finishedAt          DateTime?               @map("finished_at") @db.Timestamptz(6)
+  insertedAt          DateTime                @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt           DateTime                @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  steps               FindingEscalationStep[]
+
+  @@index([status, insertedAt], map: "finding_escalation_cases_status_idx")
+  @@index([scanId, vulnerabilityId, insertedAt(sort: Desc)], map: "finding_escalation_cases_finding_idx")
+  @@map("finding_escalation_cases")
+  @@schema("public")
+}
+
+/// A typed and auditable branch of the finding escalation plan.
+model FindingEscalationStep {
+  id               BigInt                @id @default(autoincrement())
+  caseId           BigInt                @map("case_id")
+  escalationCase   FindingEscalationCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  ordinal          Int
+  slug             String
+  title            String
+  question         String
+  evidenceBasis    Json                  @default("[]") @map("evidence_basis")
+  expectedImpact   String?               @map("expected_impact")
+  requiredIdentity String?               @map("required_identity")
+  safeOperation    Json                  @map("safe_operation")
+  stopCondition    String                @map("stop_condition")
+  status           String                @default("planned") // planned | attempted | confirmed | refuted | blocked | not_tested
+  attemptCount     Int                   @default(0) @map("attempt_count")
+  reason           String?
+  result           Json?
+  evidenceIds      Json                  @default("[]") @map("evidence_ids")
+  startedAt        DateTime?             @map("started_at") @db.Timestamptz(6)
+  finishedAt       DateTime?             @map("finished_at") @db.Timestamptz(6)
+  insertedAt       DateTime              @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt        DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([caseId, slug], map: "finding_escalation_steps_case_slug_key")
+  @@index([caseId, status, ordinal], map: "finding_escalation_steps_case_status_idx")
+  @@map("finding_escalation_steps")
+  @@schema("public")
+}
+
+/// PAH Chain: composed exploit chain from multiple vulnerabilities.
+model PahChain {
+  id            BigInt      @id @default(autoincrement())
+  campaignId    BigInt      @map("campaign_id")
+  campaign      PahCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  name          String
+  description   String?
+  severity      String? // critical | high | medium | low | informational
+  preconditions Json        @default("[]")
+  exploitFlow   String?     @map("exploit_flow")
+  runtimeResult Json?       @map("runtime_result")
+  state         String      @default("candidate") // candidate | static_signal | runtime_confirmed | rejected
+  insertedAt    DateTime    @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt     DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  vulnerabilities Vulnerability[]
+
+  @@index([campaignId], map: "pah_chains_campaign_idx")
+  @@map("pah_chains")
+  @@schema("public")
+}
+
+/// PAH Target Decomposition: human-edge coverage tracking per component.
+model PahTarget {
+  id                BigInt      @id @default(autoincrement())
+  campaignId        BigInt      @map("campaign_id")
+  campaign          PahCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  component         String
+  filesObservations String?     @map("files_observations")
+  estLoc            BigInt?     @map("est_loc")
+  depth             String // untouched | shallow | medium | deep | skipped
+  deepPct           Decimal?    @map("deep_pct") @db.Decimal
+  invariants        String?
+  findings          String?
+  notes             String?
+  insertedAt        DateTime    @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt         DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([campaignId], map: "pah_targets_campaign_idx")
+  @@map("pah_targets")
+  @@schema("public")
+}
+
+/// PAH Program Registry: bounty program configurations.
+model PahProgram {
+  id                BigInt   @id @default(autoincrement())
+  slug              String   @unique
+  platform          String
+  name              String
+  url               String?
+  inScope           Json     @default("[]") @map("in_scope")
+  outOfScope        Json     @default("[]") @map("out_of_scope")
+  exclusions        Json     @default("[]")
+  severityGrid      Json?    @map("severity_grid")
+  minPayoutSeverity String?  @map("min_payout_severity")
+  minConfidence     Decimal? @default(0) @map("min_confidence") @db.Decimal
+  knownIssuesUrl    String?  @map("known_issues_url")
+  requirePoc        Boolean  @default(true) @map("require_poc")
+  requireKyc        Boolean  @default(false) @map("require_kyc")
+  notes             String?
+  loadedAt          DateTime @default(now()) @map("loaded_at") @db.Timestamptz(6)
+  insertedAt        DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("pah_programs")
+  @@schema("public")
+}
+
+model PahArtifact {
+  id                      BigInt          @id @default(autoincrement())
+  scanId                  BigInt          @map("scan_id")
+  scan                    Scan            @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  vulnerabilityId         BigInt?         @map("vulnerability_id")
+  vulnerability           Vulnerability?  @relation("VulnerabilityArtifacts", fields: [vulnerabilityId], references: [id], onDelete: Cascade)
+  stateForVulnerabilities Vulnerability[] @relation("VulnerabilityStateArtifact")
+  campaignId              BigInt?         @map("campaign_id")
+  campaign                PahCampaign?    @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  metadataId              BigInt?         @map("metadata_id")
+  artifactVersion         Int             @default(1) @map("artifact_version")
+  kind                    String
+  status                  String          @default("captured")
+  producer                String
+  repoCommit              String?         @map("repo_commit")
+  containerImageDigest    String?         @map("container_image_digest")
+  command                 Json?
+  exitCode                Int?            @map("exit_code")
+  stdoutSha256            String?         @map("stdout_sha256")
+  stderrSha256            String?         @map("stderr_sha256")
+  manifestSha256          String?         @map("manifest_sha256")
+  payload                 Json            @default("{}")
+  artifactPath            String?         @map("artifact_path")
+  verifiedByArtifactId    BigInt?         @map("verified_by_artifact_id")
+  verifiedBy              PahArtifact?    @relation("PahArtifactVerification", fields: [verifiedByArtifactId], references: [id])
+  verifies                PahArtifact[]   @relation("PahArtifactVerification")
+  rejectionReason         String?         @map("rejection_reason")
+  insertedAt              DateTime        @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  verifiedAt              DateTime?       @map("verified_at") @db.Timestamptz(6)
+  updatedAt               DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([scanId, kind, status], map: "pah_artifacts_scan_idx")
+  @@index([vulnerabilityId, kind, status], map: "pah_artifacts_vulnerability_idx")
+  @@index([campaignId, kind, status], map: "pah_artifacts_campaign_idx")
+  @@map("pah_artifacts")
+  @@schema("public")
+}
+
+model PahProgramSnapshot {
+  id           BigInt       @id @default(autoincrement())
+  scanId       BigInt       @map("scan_id")
+  scan         Scan         @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  campaignId   BigInt?      @map("campaign_id")
+  campaign     PahCampaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  programSlug  String       @map("program_slug")
+  sourceUrl    String       @map("source_url")
+  sourceSha256 String       @map("source_sha256")
+  capturedAt   DateTime     @map("captured_at") @db.Timestamptz(6)
+  rules        Json
+  insertedAt   DateTime     @default(now()) @map("inserted_at") @db.Timestamptz(6)
+
+  @@unique([scanId, programSlug, sourceSha256])
+  @@index([scanId, programSlug], map: "pah_program_snapshots_scan_idx")
+  @@map("pah_program_snapshots")
+  @@schema("public")
+}
+
+model PahBenchmarkCase {
+  id                    BigInt            @id @default(autoincrement())
+  slug                  String            @unique
+  visibility            String            @default("private")
+  repoFull              String            @map("repo_full")
+  vulnerableCommit      String            @map("vulnerable_commit")
+  fixedCommit           String?           @map("fixed_commit")
+  workflowName          String            @map("workflow_name")
+  groundTruth           Json              @map("ground_truth")
+  productionContext     Json?             @map("production_context")
+  expectedTerminalState String            @map("expected_terminal_state")
+  active                Boolean           @default(true)
+  insertedAt            DateTime          @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt             DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  runs                  PahBenchmarkRun[]
+
+  @@map("pah_benchmark_cases")
+  @@schema("public")
+}
+
+model PahBenchmarkRun {
+  id               BigInt           @id @default(autoincrement())
+  benchmarkCaseId  BigInt           @map("benchmark_case_id")
+  benchmarkCase    PahBenchmarkCase @relation(fields: [benchmarkCaseId], references: [id], onDelete: Cascade)
+  scanId           BigInt?          @map("scan_id")
+  scan             Scan?            @relation(fields: [scanId], references: [id], onDelete: SetNull)
+  status           String           @default("pending")
+  model            String?
+  harness          String?
+  workflowRevision String?          @map("workflow_revision")
+  metrics          Json?
+  failureAnalysis  Json?            @map("failure_analysis")
+  startedAt        DateTime?        @map("started_at") @db.Timestamptz(6)
+  completedAt      DateTime?        @map("completed_at") @db.Timestamptz(6)
+  insertedAt       DateTime         @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt        DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([benchmarkCaseId, insertedAt(sort: Desc)], map: "pah_benchmark_runs_case_idx")
+  @@map("pah_benchmark_runs")
+  @@schema("public")
+}
+
+model PahWorkflowPack {
+  id                 BigInt   @id @default(autoincrement())
+  slug               String   @unique
+  protocolFamily     String   @map("protocol_family")
+  impactClass        String   @map("impact_class")
+  workflowName       String   @map("workflow_name")
+  requiredSurfaces   Json     @default("[]") @map("required_surfaces")
+  requiredInvariants Json     @default("[]") @map("required_invariants")
+  fanoutDimensions   Json     @default("[]") @map("fanout_dimensions")
+  enabled            Boolean  @default(true)
+  insertedAt         DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([protocolFamily, impactClass], map: "pah_workflow_packs_family_impact_idx")
+  @@map("pah_workflow_packs")
+  @@schema("public")
+}
+
+/// One host in a live scan's scope. Anything not listed is blocked by default.
+model ScanTarget {
+  id        BigInt   @id @default(autoincrement())
+  scanId    BigInt   @map("scan_id")
+  scan      Scan     @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  value     String
+  state     String   @default("candidate") // candidate | attackable | visit_only | blocked
+  source    String   @default("uploaded") // root | uploaded | discovered | manual
+  scheme    String?
+  port      Int?
+  tech      Json?
+  observations Json     @default("[]")
+  firstSeen DateTime @default(now()) @map("first_seen") @db.Timestamptz(6)
+  lastSeen  DateTime @default(now()) @map("last_seen") @db.Timestamptz(6)
+
+  endpoints HttpEndpoint[]
+  tasks     WebTask[]
+
+  @@unique([scanId, value], map: "scan_targets_scan_id_value_key")
+  @@index([scanId, state], map: "scan_targets_scan_state_idx")
+  @@map("scan_targets")
+  @@schema("public")
+}
+
+/// A discovered HTTP endpoint. Recon writes these; Phase 2 tasks read them.
+model HttpEndpoint {
+  id           BigInt     @id @default(autoincrement())
+  scanId       BigInt     @map("scan_id")
+  scan         Scan       @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  targetId     BigInt     @map("target_id")
+  target       ScanTarget @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  method       String
+  url          String
+  path         String
+  params       Json       @default("[]")
+  bodyParams   Json       @default("[]") @map("body_params")
+  authRequired Boolean?   @map("auth_required")
+  authProfiles Json       @default("[]") @map("auth_profiles")
+  contentType  String?    @map("content_type")
+  responseStatus Int?     @map("response_status")
+  observations Json      @default("[]")
+  source       String     @default("recon") // recon | crawl | openapi | har | manual
+  riskHints    Json       @default("[]") @map("risk_hints")
+  firstSeen    DateTime   @default(now()) @map("first_seen") @db.Timestamptz(6)
+  lastSeen     DateTime   @default(now()) @map("last_seen") @db.Timestamptz(6)
+  tasks        WebTask[]
+
+  @@unique([scanId, targetId, method, url], map: "http_endpoints_scan_target_method_url_key")
+  @@index([scanId], map: "http_endpoints_scan_id_idx")
+  @@map("http_endpoints")
+  @@schema("public")
+}
+
+/// Auth profile metadata for a live web scan. Secret material is a 0600 file
+/// under ENGINE_DATA_DIR, never a column here.
+model ScanAuthProfile {
+  id                  BigInt                @id @default(autoincrement())
+  scanId              BigInt                @map("scan_id")
+  scan                Scan                  @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  mailboxConnectionId BigInt?               @map("mailbox_connection_id")
+  mailboxConnection   WebMailboxConnection? @relation(fields: [mailboxConnectionId], references: [id], onDelete: SetNull)
+  label               String
+  kind                String                @default("cookie") // cookie | bearer | basic | header
+  role                String?
+  secretRef           String                @map("secret_ref")
+  status              String                @default("missing") // missing | ready | invalid
+  lastError           String?               @map("last_error")
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([scanId, label], map: "scan_auth_profiles_scan_label_key")
+  @@index([scanId], map: "scan_auth_profiles_scan_idx")
+  @@map("scan_auth_profiles")
+  @@schema("public")
+}
+
+/// A configured test mailbox. OAuth credentials and IMAP passwords live in a
+/// restricted engine-local file referenced by secretRef.
+model WebMailboxConnection {
+  id        BigInt            @id @default(autoincrement())
+  label     String            @unique
+  provider  String
+  address   String
+  secretRef String            @map("secret_ref")
+  status    String            @default("pending")
+  lastError String?           @map("last_error")
+  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  profiles  ScanAuthProfile[]
+
+  @@index([status], map: "web_mailbox_connections_status_idx")
+  @@map("web_mailbox_connections")
+  @@schema("public")
+}
+
+/// Phase 2 autonomous campaign state; one per live web scan.
+model WebCampaign {
+  id            BigInt    @id @default(autoincrement())
+  scanId        BigInt    @unique @map("scan_id")
+  scan          Scan      @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  phase         String    @default("learn") // learn | map | coordinate | attack | validate | report | paused | stopped
+  state         String    @default("pending") // pending | running | paused | stopped | completed
+  stopReason    String?   @map("stop_reason")
+  budget        Json      @default("{}")
+  counters      Json      @default("{}")
+  targetProfile Json      @default("{}") @map("target_profile")
+  agentState    Json      @default("{\"version\":1,\"mode\":\"lead_agent\",\"status\":\"pending\",\"turn\":0}") @map("agent_state")
+  startedAt     DateTime? @map("started_at") @db.Timestamptz(6)
+  finishedAt    DateTime? @map("finished_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tasks WebTask[]
+  @@map("web_campaigns")
+  @@schema("public")
+}
+
+/// Durable lead-agent decision and tool activity for a live web scan.
+model WebAgentEvent {
+  id         BigInt   @id @default(autoincrement())
+  scanId     BigInt   @map("scan_id")
+  scan       Scan     @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  branchId   String   @default("lead") @map("branch_id")
+  eventType  String   @map("event_type")
+  state      String   @default("recorded")
+  summary    String   @default("")
+  payload    Json     @default("{}")
+  insertedAt DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+
+  @@index([scanId, id], map: "web_agent_events_scan_order_idx")
+  @@index([scanId, branchId, id], map: "web_agent_events_scan_branch_idx")
+  @@map("web_agent_events")
+  @@schema("public")
+}
+
+/// Heartbeated ownership records for active live Web2 work.
+model WebScanExecutionLease {
+  leaseId            String   @id @map("lease_id")
+  scanId             BigInt   @map("scan_id")
+  scan               Scan     @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  workerKind         String   @map("worker_kind")
+  metadataId         BigInt?  @map("metadata_id")
+  heartbeatAt        DateTime @default(now()) @map("heartbeat_at") @db.Timestamptz(6)
+  cancelRequestedAt  DateTime? @map("cancel_requested_at") @db.Timestamptz(6)
+  insertedAt         DateTime @default(now()) @map("inserted_at") @db.Timestamptz(6)
+
+  @@index([scanId, heartbeatAt], map: "web_scan_execution_leases_scan_heartbeat_idx")
+  @@map("web_scan_execution_leases")
+  @@schema("public")
+}
+
+/// One endpoint x vulnerability class unit of work for a web campaign.
+model WebTask {
+  id              BigInt        @id @default(autoincrement())
+  scanId          BigInt        @map("scan_id")
+  scan            Scan          @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  campaignId      BigInt?       @map("campaign_id")
+  campaign        WebCampaign?  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  targetId        BigInt?       @map("target_id")
+  target          ScanTarget?   @relation(fields: [targetId], references: [id], onDelete: SetNull)
+  endpointId      BigInt?       @map("endpoint_id")
+  endpoint        HttpEndpoint? @relation(fields: [endpointId], references: [id], onDelete: SetNull)
+  vulnClass       String        @map("vuln_class")
+  authProfile     String        @default("none") @map("auth_profile")
+  priority        Int           @default(0)
+  state           String        @default("pending") // pending | running | done | no_signal | grouped | blocked_by_scope | skipped | failed | migrated
+  attempts        Int           @default(0)
+  vulnerabilityId BigInt?       @map("vulnerability_id")
+  summary         String?
+  input           Json          @default("{}")
+  result          Json?
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([scanId, state, priority(sort: Desc)], map: "web_tasks_scan_state_idx")
+  @@map("web_tasks")
+  @@schema("public")
+}

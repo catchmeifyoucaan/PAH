@@ -1,0 +1,22 @@
+FROM node:24.15.0-bookworm-slim
+
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bash ca-certificates openssl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npx prisma generate && npm prune --omit=dev
+
+# Account login sessions are spawned by the API process, so the production API
+# image needs the same pinned provider CLIs that the engine uses.
+RUN npm install --global --no-audit --no-fund npm@12.0.1 \
+    && npm install --global --no-audit --no-fund @openai/codex@0.171.0 \
+    && npm install --global --no-audit --no-fund --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code@2.1.215
+
+ENV NODE_ENV=production
+EXPOSE 3002
+
+CMD ["sh", "-c", "node prisma/migrate.js && node src/server.js"]

@@ -1,0 +1,12 @@
+[Unit]
+Description=Encrypted Open-kritt off-server backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/open-kritt
+ExecStart=/bin/bash /opt/open-kritt/scripts/ionos-backup.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

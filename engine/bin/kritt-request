@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Submit one authenticated, scope-checked HTTP request to the scan broker."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+
+METHODS = {"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}
+RESERVED = {
+    "authorization",
+    "cookie",
+    "host",
+    "proxy-authorization",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "x-kritt-testing",
+}
+HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
+
+def _arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Make a scoped HTTP request through Open·kritt's authenticated request broker."
+    )
+    parser.add_argument("--profile", default="none", help="none or a configured role alias (for example primary)")
+    parser.add_argument("--method", choices=sorted(METHODS), default="GET")
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--header", action="append", default=[], metavar="NAME: VALUE")
+    parser.add_argument("--data", default=None, help="UTF-8 request body")
+    parser.add_argument("--data-file", default=None, help="read UTF-8 request body from a file")
+    args = parser.parse_args()
+    if args.profile != "none" and not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", args.profile):
+        parser.error("--profile must be `none` or a configured role alias")
+    return args
+
+
+def main() -> int:
+    args = _arguments()
+    broker_url = os.environ.get("KRITT_AUTH_BROKER_URL", "")
+    token = os.environ.get("KRITT_AUTH_BROKER_TOKEN", "")
+    if not broker_url or len(token) < 32:
+        print(json.dumps({"error": "authenticated request broker is unavailable"}))
+        return 2
+    if args.data is not None and args.data_file is not None:
+        print(json.dumps({"error": "use either --data or --data-file"}))
+        return 2
+
+    headers: dict[str, str] = {}
+    for item in args.header:
+        name, separator, value = item.partition(":")
+        name = name.strip()
+        if not separator or not HEADER_NAME.fullmatch(name) or name.lower() in RESERVED:
+            print(json.dumps({"error": "request header is invalid or reserved"}))
+            return 2
+        if "\r" in value or "\n" in value:
+            print(json.dumps({"error": "request header is invalid"}))
+            return 2
+        headers[name] = value.lstrip()
+
+    try:
+        if args.data_file:
+            with open(args.data_file, encoding="utf-8") as handle:
+                body = handle.read()
+        else:
+            body = args.data
+    except OSError:
+        print(json.dumps({"error": "request body file is unavailable"}))
+        return 2
+
+    payload = json.dumps(
+        {
+            "profile": args.profile,
+            "task_id": os.environ.get("KRITT_TASK_ID"),
+            "method": args.method,
+            "url": args.url,
+            "headers": headers,
+            "body": body,
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        broker_url,
+        data=payload,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=30) as response:
+            result = response.read(256_000).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as response:
+        result = response.read(16_000).decode("utf-8", errors="replace")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        print(json.dumps({"error": "authenticated request broker could not be reached"}))
+        return 1
+    try:
+        parsed = json.loads(result)
+    except json.JSONDecodeError:
+        print(json.dumps({"error": "authenticated request broker returned an invalid response"}))
+        return 1
+    print(json.dumps(parsed, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

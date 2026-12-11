@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "fixture": "synthetic Web2 bug-bounty surface; all HTTP validation is loopback-only",
+  "scope_policy": {
+    "mode": "standard",
+    "default_state": "blocked",
+    "hosts": [
+      { "value": "app.fixture.test", "state": "attackable" },
+      { "value": "login.fixture.test", "state": "auth_only" },
+      { "value": "preview.fixture.test", "state": "visit_only" },
+      { "value": "outside.fixture.test", "state": "blocked" }
+    ],
+    "protected_urls": ["http://app.fixture.test/admin/delete"]
+  },
+  "auth_profiles": [
+    { "label": "member", "role": "member", "status": "ready" },
+    { "label": "admin", "role": "administrator", "status": "ready" },
+    { "label": "auditor", "role": "auditor", "status": "missing" }
+  ],
+  "target_profile": {
+    "workflow_hints": ["graphql_api", "openapi_api", "authentication", "business_workflow"],
+    "technologies": [{ "name": "fixture-spa" }]
+  },
+  "targets": [
+    { "id": 1, "value": "app.fixture.test", "state": "attackable" },
+    { "id": 2, "value": "login.fixture.test", "state": "auth_only" },
+    { "id": 3, "value": "preview.fixture.test", "state": "visit_only" },
+    { "id": 4, "value": "outside.fixture.test", "state": "blocked" }
+  ],
+  "endpoints": [
+    { "id": 101, "target_id": 1, "method": "GET", "url": "http://app.fixture.test/", "path": "/", "params": [], "source": "browser", "expected_classes": ["surface_discovery"] },
+    { "id": 102, "target_id": 1, "method": "GET", "url": "http://app.fixture.test/login", "path": "/login", "params": ["username", "password"], "source": "browser", "expected_classes": ["authentication_session"] },
+    { "id": 103, "target_id": 1, "method": "GET", "url": "http://app.fixture.test/api/users/42?user_id=42", "path": "/api/users/42", "params": ["user_id"], "auth_required": true, "auth_profiles": ["member", "admin"], "source": "openapi", "expected_classes": ["idor", "broken_object_property_authorization"] },
+    { "id": 104, "target_id": 1, "method": "GET", "url": "http://app.fixture.test/api/admin/reports", "path": "/api/admin/reports", "params": [], "auth_required": true, "auth_profiles": ["member", "admin"], "source": "browser", "expected_classes": ["broken_function_authorization"] },
+    { "id": 105, "target_id": 1, "method": "POST", "url": "http://app.fixture.test/api/orders/checkout", "path": "/api/orders/checkout", "params": ["order_id", "quantity", "amount"], "auth_required": true, "auth_profiles": ["member"], "source": "browser", "expected_classes": ["business_logic", "mass_assignment", "csrf"] },
+    { "id": 106, "target_id": 1, "method": "POST", "url": "http://app.fixture.test/graphql", "path": "/graphql", "params": [], "auth_required": true, "auth_profiles": ["member", "admin"], "source": "browser", "expected_classes": ["broken_function_authorization", "broken_object_property_authorization"] },
+    { "id": 107, "target_id": 1, "method": "GET", "url": "http://app.fixture.test/openapi.json", "path": "/openapi.json", "params": [], "source": "openapi", "expected_classes": ["security_misconfiguration"] },
+    { "id": 108, "target_id": 1, "method": "GET", "url": "http://app.fixture.test/app/settings", "path": "/app/settings", "params": [], "auth_required": true, "auth_profiles": ["admin"], "source": "browser", "expected_classes": ["access_control"] },
+    { "id": 109, "target_id": 1, "method": "GET", "url": "http://app.fixture.test/search?q=fixture", "path": "/search", "params": ["q"], "source": "browser", "expected_classes": ["xss", "sqli"] },
+    { "id": 110, "target_id": 1, "method": "GET", "url": "http://app.fixture.test/api/audit/events", "path": "/api/audit/events", "params": ["limit"], "auth_required": true, "auth_profiles": ["auditor"], "source": "openapi", "expected_classes": ["resource_consumption"] },
+    { "id": 111, "target_id": 1, "method": "GET", "url": "http://app.fixture.test/go?next=%2Fhome", "path": "/go", "params": ["next"], "source": "browser", "expected_classes": ["open_redirect"] },
+    { "id": 112, "target_id": 1, "method": "GET", "url": "http://app.fixture.test/files?path=report.txt", "path": "/files", "params": ["path"], "source": "browser", "expected_classes": ["path_traversal"] },
+    { "id": 113, "target_id": 2, "method": "GET", "url": "http://login.fixture.test/authorize", "path": "/authorize", "params": ["client_id"], "source": "redirect", "expected_classes": [] },
+    { "id": 114, "target_id": 3, "method": "GET", "url": "http://preview.fixture.test/", "path": "/", "params": [], "source": "recon", "expected_classes": [] },
+    { "id": 115, "target_id": 4, "method": "GET", "url": "http://outside.fixture.test/private", "path": "/private", "params": ["id"], "source": "recon", "expected_classes": [] }
+  ],
+  "validator_cases": [
+    { "id": "positive-redirect", "vuln_class": "open_redirect", "url": "http://app.fixture.test/go?next=%2Fhome", "parameter": "next", "expected": "confirmed", "fixture_behavior": "issues a 302 Location to the supplied destination" },
+    { "id": "positive-sqli-differential", "vuln_class": "sqli", "url": "http://app.fixture.test/search?q=fixture", "parameter": "q", "expected": "confirmed", "fixture_behavior": "returns a stable true/false body-size differential" },
+    { "id": "positive-role-boundary", "vuln_class": "access_control", "url": "http://app.fixture.test/api/users/42?user_id=42", "parameter": "user_id", "expected": "confirmed", "fixture_behavior": "two supplied roles receive the same controlled object" },
+    { "id": "negative-reflected-only", "vuln_class": "xss", "url": "http://app.fixture.test/search?q=fixture", "parameter": "q", "expected": "signal", "fixture_behavior": "reflects marker but browser execution callback returns false" },
+    { "id": "unsupported-business-flow", "vuln_class": "business_logic", "url": "http://app.fixture.test/api/orders/checkout", "parameter": "order_id", "expected": "inconclusive", "fixture_behavior": "no deterministic validator exists; it must not be promoted" }
+  ]
+}

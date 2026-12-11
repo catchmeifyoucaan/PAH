@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the encrypted Open-kritt backup daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=15m
+Unit=open-kritt-backup.service
+
+[Install]
+WantedBy=timers.target

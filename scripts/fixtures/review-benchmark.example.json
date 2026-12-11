@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "cohort": { "id": "workflow-example", "split": "calibration", "dataset": "synthetic", "scanMode": "full" },
+  "variants": { "baseline": "example-baseline@1", "candidate": "example-candidate@1" },
+  "cases": [
+    {
+      "id": "review-example",
+      "repository": "fixture/source-review",
+      "revision": "1111111111111111111111111111111111111111",
+      "budget": { "maxCostUsd": 5, "maxElapsedSeconds": 240 },
+      "labels": [
+        { "id": "expected-1", "severity": "high" },
+        { "id": "expected-2", "severity": "medium" }
+      ],
+      "baseline": {
+        "id": "baseline-run-1",
+        "status": "completed",
+        "reviewerMinutes": 20,
+        "setupMinutes": 4,
+        "elapsedSeconds": 180,
+        "runnerMinutes": 3,
+        "costUsd": 3,
+        "firstActionableSeconds": 350,
+        "findings": [
+          { "id": "root-1", "rowIds": ["row-1", "row-2"], "verdict": "accepted", "labelId": "expected-1" },
+          { "id": "root-2", "rowIds": ["row-3"], "verdict": "rejected" },
+          { "id": "root-3", "rowIds": ["row-4"], "verdict": "unresolved" }
+        ]
+      },
+      "candidate": {
+        "id": "candidate-run-1",
+        "status": "partial",
+        "reviewerMinutes": 5,
+        "setupMinutes": 1,
+        "elapsedSeconds": 240,
+        "runnerMinutes": 4,
+        "costUsd": 2,
+        "firstActionableSeconds": 320,
+        "findings": [
+          { "id": "root-4", "rowIds": ["row-5"], "verdict": "accepted", "labelId": "expected-1" },
+          { "id": "root-5", "rowIds": ["row-6"], "verdict": "unreviewed" }
+        ]
+      }
+    }
+  ]
+}

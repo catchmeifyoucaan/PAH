@@ -1,0 +1,300 @@
+name: open-kritt-production
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    container_name: open-kritt-production-caddy
+    restart: unless-stopped
+    environment:
+      OPEN_KRITT_DOMAIN: ${OPEN_KRITT_DOMAIN:?Set OPEN_KRITT_DOMAIN in .env.production}
+      OPEN_KRITT_AUTH_USER: ${OPEN_KRITT_AUTH_USER:?Set OPEN_KRITT_AUTH_USER in .env.production}
+      OPEN_KRITT_AUTH_HASH_B64: ${OPEN_KRITT_AUTH_HASH_B64:?Set OPEN_KRITT_AUTH_HASH_B64 to a base64-encoded Caddy password hash}
+    entrypoint: ['/bin/sh', '/usr/local/bin/open-kritt-caddy-entrypoint.sh']
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-entrypoint.sh:/usr/local/bin/open-kritt-caddy-entrypoint.sh:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:8081/health']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - app
+
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: Dockerfile.production
+    image: open-kritt-frontend:production
+    container_name: open-kritt-production-frontend
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:8080/health']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - app
+
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile.production
+    image: open-kritt-backend:production
+    container_name: open-kritt-production-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      OPEN_KRITT_VERSION: ${OPEN_KRITT_VERSION:-unknown}
+      OPEN_KRITT_BUILD_ID: ${OPEN_KRITT_BUILD_ID:-unknown}
+      OPEN_KRITT_SCHEMA_VERSION: ${OPEN_KRITT_SCHEMA_VERSION:-unknown}
+      OPEN_KRITT_BACKEND_IMAGE_DIGEST: ${OPEN_KRITT_BACKEND_IMAGE_DIGEST:-unknown}
+      BACKEND_HOST: 0.0.0.0
+      BACKEND_PORT: 3002
+      BACKEND_CORS_ORIGINS: ''
+      DATABASE_URL: postgresql://${POSTGRES_USER:?Set POSTGRES_USER}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB}?schema=public
+      OPEN_KRITT_CODEX_API_KEY_CONFIGURED: '${CODEX_API_KEY:+1}'
+      OPEN_KRITT_OPENAI_API_KEY_CONFIGURED: '${OPENAI_API_KEY:+1}'
+      OPEN_KRITT_ANTHROPIC_API_KEY_CONFIGURED: '${ANTHROPIC_API_KEY:+1}'
+      OPEN_KRITT_OPENROUTER_API_KEY_CONFIGURED: '${OPENROUTER_API_KEY:+1}'
+      OPEN_KRITT_CODEX_LOGIN_CONFIGURED: '${CODEX_LOGIN_CONFIGURED:+1}'
+      OPEN_KRITT_PROVIDER_CREDENTIALS_PATH: /credentials/providers.json
+      OPEN_KRITT_CODEX_HOME_DIR: /provider-homes/codex
+      OPEN_KRITT_CODEX_ACCOUNTS_DIR: /provider-homes/codex-accounts
+      OPEN_KRITT_CODEX_RUNTIME_ACCOUNTS_DIR: /codex-accounts
+      OPEN_KRITT_CODEX_INITIAL_HOME: /root/.codex
+      OPEN_KRITT_CLAUDE_HOME: /provider-homes/claude
+      OPEN_KRITT_ENGINE_RUNTIME_CONFIG_PATH: /engine-data/engine-runtime.env
+      OPEN_KRITT_ENGINE_DATA_DIR: /engine-data
+      OPEN_KRITT_ENGINE_CREDENTIALS_PATH: /credentials
+      OPEN_KRITT_ENV_FILE_PATH: /project-config/.env.production
+      OPEN_KRITT_PUBLIC_URL: https://${OPEN_KRITT_DOMAIN:?Set OPEN_KRITT_DOMAIN}
+      OPEN_KRITT_BOX_REDIRECT_URI: https://${OPEN_KRITT_DOMAIN}/api/box/oauth/callback
+      OPEN_KRITT_BOX_OAUTH_STORE_PATH: /credentials/box-mcp-oauth.enc
+      OPEN_KRITT_BOX_VAULT_KEY: ${OPEN_KRITT_BOX_VAULT_KEY:?Set a private 64-character hex vault key}
+      EXECUTOR_VIEW_URL: http://executor-view:8090
+      EXECUTOR_VIEW_INTERNAL_TOKEN_FILE: /executor-auth/internal-token
+      LOCAL_REPOS_PATH: /local_repos
+    volumes:
+      - ../../database/init:/app/database-init:ro
+      - ../../.data/engine/credentials:/credentials
+      - ../../.data/codex:/provider-homes/codex
+      - ../../.data/codex-accounts:/provider-homes/codex-accounts
+      - ../../.data/claude:/provider-homes/claude
+      - ../../.data/engine:/engine-data
+      - ../../.env.production:/project-config/.env.production
+      - ../../.data/engine/executor-auth:/executor-auth:ro
+      - ../../local_repos:/local_repos:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      executor-view:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3002/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+    networks:
+      - app
+      - data
+
+  engine:
+    build:
+      context: ../../engine
+      dockerfile: Dockerfile
+    image: open-kritt-engine:production
+    container_name: open-kritt-production-engine
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:?Set POSTGRES_USER}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB}?schema=public
+      OPEN_KRITT_VERSION: ${OPEN_KRITT_VERSION:-unknown}
+      OPEN_KRITT_BUILD_ID: ${OPEN_KRITT_BUILD_ID:-unknown}
+      OPEN_KRITT_SCHEMA_VERSION: ${OPEN_KRITT_SCHEMA_VERSION:-unknown}
+      OPEN_KRITT_BACKEND_IMAGE_DIGEST: ${OPEN_KRITT_BACKEND_IMAGE_DIGEST:-unknown}
+      OPEN_KRITT_FRONTEND_IMAGE_DIGEST: ${OPEN_KRITT_FRONTEND_IMAGE_DIGEST:-unknown}
+      OPEN_KRITT_ENGINE_IMAGE_DIGEST: ${OPEN_KRITT_ENGINE_IMAGE_DIGEST:-unknown}
+      OPEN_KRITT_WEB_RUNNER_IMAGE_DIGEST: ${OPEN_KRITT_WEB_RUNNER_IMAGE_DIGEST:-unknown}
+      OPEN_KRITT_EXECUTOR_IMAGE_DIGEST: ${OPEN_KRITT_EXECUTOR_IMAGE_DIGEST:-unknown}
+      ENGINE_DATA_DIR: /data
+      ENGINE_MIN_FREE_STORAGE_GB: ${ENGINE_MIN_FREE_STORAGE_GB:-20}
+      ENGINE_RUNTIME_CONFIG_PATH: /data/engine-runtime.env
+      ENGINE_CHECKOUT_CACHE_DIR: /checkout-cache
+      ENGINE_CHECKOUT_CACHE_PERSIST_DIR: /data/checkout-cache-persist
+      ENGINE_SCAN_CACHE_RETENTION_DAYS: ${ENGINE_SCAN_CACHE_RETENTION_DAYS:-7}
+      ENGINE_POLL_SECONDS: ${ENGINE_POLL_SECONDS:-5}
+      ENGINE_WORKER_COUNT: ${ENGINE_WORKER_COUNT:-4}
+      ENGINE_MAX_CONCURRENT_SCANS: ${ENGINE_MAX_CONCURRENT_SCANS:-4}
+      ENGINE_MAX_WORKERS_PER_SCAN: ${ENGINE_MAX_WORKERS_PER_SCAN:-0}
+      ENGINE_AUTOSCALE_SCAN_WORKERS_ON_PROVIDER_CAPACITY: ${ENGINE_AUTOSCALE_SCAN_WORKERS_ON_PROVIDER_CAPACITY:-true}
+      ENGINE_WORKSPACE_SETUP_CONCURRENCY: ${ENGINE_WORKSPACE_SETUP_CONCURRENCY:-2}
+      ENGINE_RETRY_COUNT: ${ENGINE_RETRY_COUNT:-2}
+      ENGINE_HARNESS_TIMEOUT_SECONDS: ${ENGINE_HARNESS_TIMEOUT_SECONDS:-7200}
+      ENGINE_MODEL_CATALOG_REFRESH_SECONDS: ${ENGINE_MODEL_CATALOG_REFRESH_SECONDS:-300}
+      ENGINE_MODEL_CATALOG_TIMEOUT_SECONDS: ${ENGINE_MODEL_CATALOG_TIMEOUT_SECONDS:-10}
+      ENGINE_CODEX_AUTO_UPDATE: ${ENGINE_CODEX_AUTO_UPDATE:-false}
+      ENGINE_CODEX_UPDATE_INTERVAL_SECONDS: ${ENGINE_CODEX_UPDATE_INTERVAL_SECONDS:-86400}
+      ENGINE_CODEX_UPDATE_TIMEOUT_SECONDS: ${ENGINE_CODEX_UPDATE_TIMEOUT_SECONDS:-120}
+      ENGINE_CODEX_HOME: /root/.codex
+      OPEN_KRITT_PROVIDER_CREDENTIALS_PATH: /credentials/providers.json
+      ENGINE_CLAUDE_DOCKER_RUNNER: '1'
+      ENGINE_SCAN_RUNNER_IMAGE: open-kritt-engine:production
+      ENGINE_SCOPE_SIDECAR_IMAGE: open-kritt-web-runner:production
+      ENGINE_DOCKER_DATA_DIR_HOST: ${ENGINE_DOCKER_DATA_DIR_HOST:-/opt/open-kritt/.data/engine}
+      CODEX_API_KEY: ${CODEX_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      CURSOR_API_KEY: ${CURSOR_API_KEY:-}
+      CURSOR_AUTH_TOKEN: ${CURSOR_AUTH_TOKEN:-}
+      CURSOR_AGENT_BIN: ${CURSOR_AGENT_BIN:-}
+      CODEX_MODEL_PROVIDER: ${CODEX_MODEL_PROVIDER:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      LOCAL_REPOS_PATH: /local_repos
+      KRITT_OAST_BASE_URL: https://${OPEN_KRITT_DOMAIN}
+      KRITT_OAST_PORT: 7373
+      KRITT_OAST_DISABLED: ${KRITT_OAST_DISABLED:-0}
+    volumes:
+      - ../../.data/engine:/data
+      - ../../.data/engine/credentials:/run/open-kritt-secrets/credentials
+      - ../../.data/codex:/root/.codex
+      - ../../.data/codex-accounts:/run/open-kritt-secrets/codex-accounts
+      - ../../.data/codex-home-source:/run/open-kritt-secrets/codex-home-source:ro
+      - ../../.data/claude:/root/.claude
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ../../local_repos:/run/open-kritt-secrets/local-repos:ro
+    tmpfs:
+      - /checkout-cache
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import os,psycopg; from open_kritt_engine.config import psycopg_database_url; os.kill(1,0); c=psycopg.connect(psycopg_database_url(os.environ['DATABASE_URL']),connect_timeout=3); c.execute('select 1'); c.close()",
+        ]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
+    networks:
+      - app
+      - data
+
+  executor-view:
+    build:
+      context: ../../executor-view
+      dockerfile: Dockerfile
+    image: open-kritt-executor-view:production
+    container_name: open-kritt-production-executor-view
+    restart: unless-stopped
+    environment:
+      EXECUTOR_VIEW_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      EXECUTOR_VIEW_HOST: 0.0.0.0
+      EXECUTOR_VIEW_PORT: 8090
+      EXECUTOR_VIEW_PUBLISHED_BIND_ADDRESS: 127.0.0.1
+      EXECUTOR_VIEW_ALLOWED_HOSTS: ''
+      EXECUTOR_VIEW_INTERNAL_HOSTS: executor-view
+      EXECUTOR_VIEW_ACCESS_TOKEN: ${EXECUTOR_VIEW_ACCESS_TOKEN:?Set a private executor-view token}
+      EXECUTOR_VIEW_INTERNAL_TOKEN_FILE: /executor-auth/internal-token
+      EXECUTOR_VIEW_REQUIRE_AUTH: '1'
+      EXECUTOR_VIEW_SECURE_COOKIE: 'true'
+      EXECUTOR_VIEW_CODEX_HOME: /root/.codex
+      EXECUTOR_VIEW_CLAUDE_HOME: /root/.claude
+      EXECUTOR_VIEW_ENGINE_DATA_DIR: /data
+      EXECUTOR_VIEW_ENGINE_RUNTIME_CONFIG_PATH: /data/engine-runtime.env
+      OPEN_KRITT_PROVIDER_CREDENTIALS_PATH: /credentials/providers.json
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      CODEX_MODEL_PROVIDER: ${CODEX_MODEL_PROVIDER:-}
+    volumes:
+      - ../../.data/engine:/data:ro
+      - ../../.data/engine/credentials:/credentials:ro
+      - ../../.data/codex:/root/.codex:ro
+      - ../../.data/codex-accounts:/codex-accounts:ro
+      - ../../.data/codex-home-source:/codex-home-source:ro
+      - ../../.data/claude:/root/.claude:ro
+      - ../../.data/engine/executor-auth:/executor-auth
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2).read()",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - app
+      - data
+
+  db:
+    image: postgres:16.16-alpine3.24
+    container_name: open-kritt-production-db
+    restart: unless-stopped
+    shm_size: 256mb
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+    volumes:
+      - ../../.data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+    networks:
+      - data
+
+  web-runner-image:
+    profiles: ['image-build']
+    build:
+      context: ../..
+      dockerfile: engine/Dockerfile.web-runner
+    image: open-kritt-web-runner:production
+    command: ['python', '-c', 'pass']
+
+networks:
+  app:
+    name: open-kritt-production-app
+  data:
+    name: open-kritt-production-data
+    internal: true
+
+volumes:
+  caddy_data:
+    name: open-kritt-production-caddy-data
+  caddy_config:
+    name: open-kritt-production-caddy-config

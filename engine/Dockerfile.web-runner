@@ -1,0 +1,57 @@
+# Web recon/attack runner: fixed, pinned toolset for live-target scans.
+#
+# Build:
+#   docker build -f engine/Dockerfile.web-runner -t open-kritt-web-runner:1 .
+#
+# The engine invokes recon through open_kritt_engine.recon (fixed argv, no
+# shell); this image supplies the binaries and headless Chromium used by later
+# phases. Tool versions are pinned; never switch these to :latest.
+FROM golang:1.23.4-bookworm AS tools
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libpcap-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# naabu's gopacket/pcap dependency requires cgo and libpcap headers.
+ENV CGO_ENABLED=1
+ENV GOBIN=/out
+RUN mkdir -p /out \
+    && go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.6.7 \
+    && go install github.com/projectdiscovery/dnsx/cmd/dnsx@v1.2.2 \
+    && go install github.com/projectdiscovery/httpx/cmd/httpx@v1.7.0 \
+    && go install github.com/projectdiscovery/naabu/v2/cmd/naabu@v2.3.4 \
+    && go install github.com/projectdiscovery/katana/cmd/katana@v1.1.1 \
+    && go install github.com/lc/gau/v2/cmd/gau@v2.2.4 \
+    && go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.3.5 \
+    && go install github.com/ffuf/ffuf/v2@v2.1.0
+
+FROM python:3.12.7-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        chromium \
+        curl \
+        git \
+        libpcap0.8 \
+        libnss3 \
+        tini \
+        util-linux \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=tools /out/ /usr/local/bin/
+
+WORKDIR /opt/open-kritt
+COPY engine/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY engine/open_kritt_engine ./open_kritt_engine
+COPY engine/bin/kritt-request /usr/local/bin/kritt-request
+RUN chmod 0755 /usr/local/bin/kritt-request
+
+# Recon writes into the mounted job workspace; the scope proxy is started by the
+# engine. The image deliberately contains no credentials.
+ENTRYPOINT ["/usr/bin/tini", "--", "python"]
+CMD ["-m", "open_kritt_engine.recon", "--help"]
