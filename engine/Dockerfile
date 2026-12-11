@@ -1,6 +1,6 @@
 FROM docker:27-cli AS docker-cli
 
-FROM node:24.15.0-bookworm-slim AS node_runtime
+FROM node:26.14.0-bookworm-slim AS node_runtime
 
 # Recon runs inside the long-lived engine process, so its pinned discovery
 # binaries must be present in the engine image as well as the disposable runner.
