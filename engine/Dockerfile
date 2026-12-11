@@ -4,7 +4,7 @@ FROM node:24.15.0-bookworm-slim AS node_runtime
 
 # Recon runs inside the long-lived engine process, so its pinned discovery
 # binaries must be present in the engine image as well as the disposable runner.
-FROM golang:1.23.4-bookworm AS web_recon_tools
+FROM golang:1.27.4-bookworm AS web_recon_tools
 ENV GOBIN=/out
 RUN mkdir -p /out \
     && go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.6.7 \
@@ -13,7 +13,7 @@ RUN mkdir -p /out \
     && go install github.com/projectdiscovery/katana/cmd/katana@v1.1.1 \
     && go install github.com/lc/gau/v2/cmd/gau@v2.2.4
 
-FROM python:3.12.7-slim-bookworm
+FROM python:3.15.2-slim-bookworm
 
 WORKDIR /app
 
