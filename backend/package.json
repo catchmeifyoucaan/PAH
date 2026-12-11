@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",
-    "@prisma/client": "^5.22.0",
+    "@prisma/client": "^7.10.1",
     "cors": "^2.8.5",
     "express": "^5.2.1",
     "imapflow": "^2.12.1",
