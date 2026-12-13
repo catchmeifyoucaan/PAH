@@ -5,6 +5,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from .assessment_execution import record_blocked_gates, record_gate_evaluation
+from .assessment import database_fields, resource_snapshot
 from .claude_auth import ClaudeCredentialRateLimited
 from .db import now_utc
 from .harnesses import (
@@ -452,12 +454,17 @@ def post_script_context(
     scan: dict[str, Any],
     vulnerability: dict[str, Any],
     enrichments: list[dict[str, Any]] | None = None,
+    related_findings: list[dict[str, Any]] | None = None,
+    verified_artifacts: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     answer = vulnerability.get("json_answer") if isinstance(vulnerability.get("json_answer"), dict) else {}
     return {
         **scan_context(scan),
         **answer,
         "finding": answer,
+        **({"related_findings": related_findings} if related_findings is not None else {}),
+        **({"stored_pah_state": vulnerability.get("pah_state", "candidate"),
+            "verified_artifacts": verified_artifacts} if verified_artifacts is not None else {}),
         "enrichments": {
             str(item["post_script_name"]): item.get("result")
             for item in (enrichments or [])
@@ -1144,6 +1151,9 @@ class PostProcessor:
                 "SELECT * FROM public.post_scripts WHERE id = ANY(%s::bigint[])",
                 (post_script_ids,),
             ).fetchall()
+            snapshot = resource_snapshot(current)
+            if snapshot is not None:
+                rows = [database_fields(item) for item in snapshot["postScripts"]]
             scripts_by_id = {_int(row["id"]): row for row in rows}
             post_scripts = [
                 scripts_by_id[post_script_id] for post_script_id in post_script_ids if post_script_id in scripts_by_id
@@ -1155,7 +1165,7 @@ class PostProcessor:
             post_script = None
             row = None
             for candidate_script in post_scripts:
-                allowed_states = PAH_POST_SCRIPT_PREREQUISITES.get(str(candidate_script.get("name") or ""))
+                allowed_states = PAH_POST_SCRIPT_PREREQUISITES.get(str(candidate_script.get("name") or "").removesuffix(" v2 evaluation"))
                 candidate_row = conn.execute(
                     """
                     SELECT v.*
@@ -1196,6 +1206,9 @@ class PostProcessor:
             if not post_script or not row:
                 if self.db.count_running_post_process(conn, scan_id, "post_script"):
                     return False
+                record_blocked_gates(
+                    conn, scan_id=scan_id, scripts=post_scripts, prerequisites=PAH_POST_SCRIPT_PREREQUISITES,
+                )
                 self.db.set_scan_status_if_current(conn, scan_id, "post_processing", "completed")
                 conn.commit()
                 return True
@@ -1208,6 +1221,34 @@ class PostProcessor:
                 """,
                 (_int(row["id"]),),
             ).fetchall()
+            related_findings = None
+            if str(post_script.get("name")) == "pah-chain-composition v2 evaluation":
+                related_findings = conn.execute(
+                    """
+                    SELECT v.id::text, v.json_answer, v.pah_state
+                    FROM workflows.vulnerabilities v
+                    WHERE v.scan_id = %s AND v.id <> %s
+                      AND EXISTS (
+                        SELECT 1 FROM public.pah_artifacts a
+                        WHERE a.vulnerability_id = v.id AND a.status = 'verified'
+                          AND a.producer = 'independent_verifier'
+                          AND a.kind = 'runtime_execution'
+                      )
+                    ORDER BY v.id LIMIT 50
+                    """,
+                    (scan_id, _int(row["id"])),
+                ).fetchall()
+            verified_artifacts = None
+            if str(post_script.get("name", "")).endswith(" v2 evaluation"):
+                verified_artifacts = conn.execute(
+                    """
+                    SELECT id::text, kind, repo_commit, metadata_id::text, payload
+                    FROM public.pah_artifacts
+                    WHERE scan_id = %s AND vulnerability_id = %s AND status = 'verified'
+                    ORDER BY id DESC LIMIT 50
+                    """,
+                    (scan_id, _int(row["id"])),
+                ).fetchall()
             prompt_template = post_script["content"]
             if str(post_script.get("name") or "").strip().casefold() == "patched since":
                 prompt_template = patched_since_prompt(prompt_template)
@@ -1250,7 +1291,7 @@ class PostProcessor:
                 schema=schema,
                 validator=validator,
                 prompt_template=prompt_template,
-                prompt_context=post_script_context(current, row, enrichment_rows),
+                prompt_context=post_script_context(current, row, enrichment_rows, related_findings, verified_artifacts),
                 multi_output=False,
                 kind="post_script",
             )
@@ -1267,6 +1308,10 @@ class PostProcessor:
                     result=result,
                     stub=bool(payload.get("stub")),
                     stub_explanation=(payload.get("stub_explanation") or "").strip() or None,
+                )
+                record_gate_evaluation(
+                    conn, scan_id=scan_id, vulnerability_id=_int(row["id"]),
+                    script_name=post_script["name"], result=result,
                 )
                 if execution_capture is not None:
                     self.db.insert_pah_artifact(

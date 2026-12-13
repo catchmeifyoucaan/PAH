@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .assessment_execution import attach_verification, carry_verification, verify_assessment_rows
+from .assessment import bind_assessment_identity, resource_snapshot, snapshot_workflow, stage_skills
 from .artifact_cleanup import (
     ArtifactCleanupResult,
     cleanup_deleted_scan_evidence,
@@ -3023,7 +3025,8 @@ class Worker:
         scan_id = int(scan["id"])
         did_work = False
         with self.db.connect() as conn:
-            workflow = self.db.load_workflow(conn, int(scan["workflow_id"]))
+            snapshot = resource_snapshot(scan)
+            workflow = snapshot_workflow(snapshot) if snapshot else self.db.load_workflow(conn, int(scan["workflow_id"]))
 
         while True:
             with self.db.connect() as conn:
@@ -6822,6 +6825,8 @@ class Worker:
                     agent_skills = (
                         self.db.load_agent_skills(conn, current_scan) if hasattr(self.db, "load_agent_skills") else []
                     )
+                    if resource_snapshot(current_scan):
+                        agent_skills = stage_skills(agent_skills, step, state.context)
                     load_prior_results = getattr(self.db, "load_prior_repeat_results", None)
                     prior_repeat_results = (
                         load_prior_results(
@@ -7096,6 +7101,17 @@ class Worker:
                             kind="step",
                             payload=result.payload,
                         )
+                    if resource_snapshot(current_scan):
+                        rows = [bind_assessment_identity(row, state.context, checked_out_commit) for row in rows]
+                        if step.depth == 3:
+                            verify_assessment_rows(
+                                self.db, rows, data_dir=self.config.data_dir, scan_id=int(scan["id"]),
+                                workflow_id=workflow_id, step_id=step.id, metadata_id=metadata_id,
+                                repo_dir=prepared.repo_dir, revision=checked_out_commit, env=prepared.workspace.env,
+                            )
+                        elif step.is_last_step:
+                            for row in rows:
+                                carry_verification(row, state.context)
                     run_time_ms = int((now_utc() - started).total_seconds() * 1000)
                     with self.db.connect() as conn:
                         self.db.update_metadata(
@@ -7128,6 +7144,7 @@ class Worker:
                             model=active_model,
                             model_provider=active_provider,
                         )
+                        rows = [bind_assessment_identity(row, state.context, checked_out_commit) for row in rows]
                         if step.is_last_step:
                             conn.execute(
                                 "SELECT pg_advisory_xact_lock(hashtext(%s))", (f"vulnerability-rank:{int(scan['id'])}",)
@@ -7145,7 +7162,13 @@ class Worker:
                                     rank=rank + offset,
                                     json_answer=row,
                                 )
-                                created_vulnerabilities.append((vulnerability_id, row))
+                                if resource_snapshot(current_scan):
+                                    attach_verification(
+                                        conn, scan_id=int(scan["id"]), vulnerability_id=vulnerability_id,
+                                        row=row, revision=checked_out_commit,
+                                    )
+                                else:
+                                    created_vulnerabilities.append((vulnerability_id, row))
                                 if execution_capture is not None:
                                     claimed_state = str(
                                         row.get("pah_final_state") or row.get("pah_current_state") or ""

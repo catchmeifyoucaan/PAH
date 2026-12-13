@@ -1,3 +1,4 @@
+import { assessmentView } from './pahAssessment.js';
 // Helpers that turn raw DB rows into the clean JSON shapes the frontend consumes.
 
 import {
@@ -425,10 +426,11 @@ export function serializeVulnerability(v, options = {}) {
     malicious_actor: answer.malicious_actor ?? null,
     // Any extra keys the workflow chose to emit are preserved too.
     jsonAnswer: answer,
+    assessment: { ...assessmentView(answer), storedState: v.pahState ?? 'candidate' },
     // Post-script enrichment (e.g. severity, cvss, cwe).
     postScriptAnswer: post,
     severity: post?.severity ?? answer.severity ?? null,
-    validationStatus: webCampaignFinding ? answer.validation ?? 'unverified' : null,
+    validationStatus: webCampaignFinding ? (answer.validation ?? 'unverified') : null,
     dedupe: {
       runId: v.dedupeRunId?.toString?.() ?? null,
       model: v.dedupeModel ?? null,

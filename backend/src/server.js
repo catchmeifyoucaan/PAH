@@ -1,3 +1,4 @@
+import { ensurePahEvaluationResources } from './lib/pahEvaluationResources.js';
 import { createApp } from './app.js';
 import { disconnect, prisma } from './db.js';
 import { ensureDefaultSeverityRankers } from './lib/defaultSeverityRankers.js';
@@ -20,6 +21,8 @@ const installedWeb2 = await ensureWeb2ResourcePacks(prisma);
 if (installedWeb2.agentSkills.length || installedWeb2.postScripts.length) {
   logger.info(installedWeb2, 'installed Web2 methodology resources');
 }
+
+await ensurePahEvaluationResources(prisma);
 
 const app = createApp();
 const server = app.listen(PORT, HOST, () => {

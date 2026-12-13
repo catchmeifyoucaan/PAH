@@ -57,6 +57,7 @@ services:
     container_name: open-kritt-production-backend
     restart: unless-stopped
     environment:
+      PAH_ENABLE_EVALUATION_RESOURCES: ${PAH_ENABLE_EVALUATION_RESOURCES:-0}
       NODE_ENV: production
       OPEN_KRITT_VERSION: ${OPEN_KRITT_VERSION:-unknown}
       OPEN_KRITT_BUILD_ID: ${OPEN_KRITT_BUILD_ID:-unknown}

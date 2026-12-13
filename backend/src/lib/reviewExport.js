@@ -1,3 +1,4 @@
+import { assessmentView } from './pahAssessment.js';
 import { findingExecution } from './findingSource.js';
 
 export async function loadReviewExport(db, scanId) {
@@ -65,6 +66,7 @@ export async function loadReviewExport(db, scanId) {
             rankedSeverity: row.bountyRankImpactLevel,
             isCanonical: row.dedupeIsCanonical,
             canonicalId: row.dedupeCanonicalId?.toString() ?? null,
+            assessment: assessmentView(row.jsonAnswer),
             reviewStatus: row.reviewStatus,
             reviewRevision: row.reviewRevision,
             checkoutRevision,

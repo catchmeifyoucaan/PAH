@@ -24,6 +24,7 @@ services:
     ports:
       - '${BACKEND_BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-3002}:3002'
     environment:
+      PAH_ENABLE_EVALUATION_RESOURCES: ${PAH_ENABLE_EVALUATION_RESOURCES:-0}
       NODE_ENV: ${NODE_ENV:-development}
       # The process must listen on the container interface. Host exposure is
       # independently restricted by BACKEND_BIND_ADDRESS above.

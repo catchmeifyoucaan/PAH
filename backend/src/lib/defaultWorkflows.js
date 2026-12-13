@@ -8,6 +8,11 @@ export const DEFAULT_WORKFLOWS = JSON.parse(
   fs.readFileSync(new URL('./defaultWorkflowSeeds.json', import.meta.url), 'utf8')
 );
 
+// Explicit installation opt-in keeps the stable resource available for baseline runs.
+if (process.env.PAH_ENABLE_EVALUATION_RESOURCES === '1') {
+  DEFAULT_WORKFLOWS.push(JSON.parse(fs.readFileSync(new URL('./pahEvaluationWorkflow.json', import.meta.url), 'utf8')));
+}
+
 export const DEFAULT_WORKFLOW_NAMES = DEFAULT_WORKFLOWS.map((workflow) => workflow.name);
 
 export function isDefaultWorkflowName(name) {

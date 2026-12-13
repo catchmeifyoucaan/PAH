@@ -19,7 +19,8 @@ Prefer end-to-end evidence, reachable default or supplied configuration, and rep
   {
     name: 'PAH program-aware severity',
     targetProfile: 'web3',
-    description: 'PAH state-machine severity ranker that calibrates severity to the bounty program payout grid. Before production_exploitable, severity is provisional only. After payable, it is program-calibrated.',
+    description:
+      'PAH state-machine severity ranker that calibrates severity to the bounty program payout grid. Before production_exploitable, severity is provisional only. After payable, it is program-calibrated.',
     content: `Rank findings using the PAH severity policy and state-machine awareness.
 
 PAH SEVERITY PRINCIPLES:
@@ -66,6 +67,41 @@ HARD RULES:
     content: `Rank source-code findings by a demonstrated attacker path from an externally reachable entrypoint to a security impact. Consider authentication, authorization, trust boundaries, affected data, and deployment defaults. Do not treat a static pattern as proof of exploitability. State the evidence and prerequisites, and keep severity provisional when runtime or deployment reachability is unknown.`,
   },
 ];
+
+if (process.env.PAH_ENABLE_EVALUATION_RESOURCES === '1') {
+  DEFAULT_SEVERITY_RANKERS.push({
+    name: 'PAH program-aware severity v2 evaluation',
+    targetProfile: 'web3',
+    description:
+      'PAH state-machine severity ranker that calibrates severity to the bounty program payout grid. Before production_exploitable, severity is provisional only. After payable, it is program-calibrated.',
+    content: `Rank findings using the PAH severity policy and state-machine awareness.
+
+PAH SEVERITY PRINCIPLES:
+- Before 'production_exploitable' state: severity is PROVISIONAL ONLY — never assign final severity.
+- After 'production_exploitable': assign technical severity based on on-chain impact.
+- After 'payable': severity is PROGRAM-CALIBRATED against the bounty program's payout grid.
+
+TECHNICAL SEVERITY (provisional at runtime_confirmed; verified only with trusted production_exploitable evidence):
+- Critical: direct loss of user funds without meaningful preconditions, consensus corruption, permanent network halt, unauthorized minting/inflation, malicious governance takeover.
+- High: loss of funds with realistic preconditions (flash loan, oracle manipulation with bounded cost), temporary network outage, authentication bypass on privileged functions, sandwich attacks with non-negligible MEV.
+- Medium: bounded asset loss with significant prerequisites, temporary denial of service, griefing with no direct profit, failed protocol accounting without theft.
+- Low: defense-in-depth, hypothetical precondition chains requiring multiple unlikely conditions, theoretical rounding below dust thresholds, admin-only issues with timelock.
+- Informational: style concerns, test-only behavior, dead code, documentation gaps, compiler warnings, events/missing events with no security impact.
+
+PROGRAM-CALIBRATED SEVERITY (use when pah_state >= payable):
+Use only the supplied program policy snapshot and record its source and date.
+Keep technical severity independent from eligibility and reward estimates.
+If the policy is missing, report eligibility and rewards as unknown. Never infer payout from the platform name.
+State supporting evidence and unresolved assumptions for every classification.
+
+HARD RULES:
+1. Candidate and static_signal severity is provisional; name the estimated impact separately from verification status.
+2. No finding with a required vm.store, vm.etch, or non-production cheatcode can be ranked above Medium.
+3. No finding with an unreachable precondition can be ranked above Low.
+4. Chain compositions: evaluate the COMPOUND impact, not the individual low-severity components. Low + Low that composes to Critical = Critical.
+5. Conservative demotion beats speculative promotion. When uncertain, rank lower and document the uncertainty.`,
+  });
+}
 
 export const DEFAULT_SEVERITY_RANKER_NAMES = DEFAULT_SEVERITY_RANKERS.map((ranker) => ranker.name);
 

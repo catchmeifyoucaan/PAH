@@ -3,6 +3,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from .assessment import validate_assessment_result
+
 EXTRACTOR_HELPER_FIELD = "_kritt_extractor_helper"
 
 FIELD_TYPE_MAP = {
@@ -71,6 +73,8 @@ def _field_type(value: Any) -> str:
 def output_schema(raw_output_format: Any, multi_output: bool) -> dict[str, Any]:
     fields = normalize_output_format(raw_output_format)
     properties = {key: FIELD_TYPE_MAP.get(kind, {"type": "string"}) for key, kind in fields.items()}
+    if "assessment_version" in fields:
+        properties["assessment_version"] = {"type": "integer", "const": 2}
     item_schema = {
         "type": "object",
         "properties": properties,
@@ -113,4 +117,9 @@ def validate_payload(payload: Any, schema: dict[str, Any], multi_output: bool) -
         raise OutputValidationError("stub=false requires at least one result")
     if not multi_output and len(results) > 1:
         raise OutputValidationError("single-output step returned more than one result")
+    for row in results:
+        try:
+            validate_assessment_result(row)
+        except ValueError as exc:
+            raise OutputValidationError(str(exc)) from exc
     return results

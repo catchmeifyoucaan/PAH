@@ -10,6 +10,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .assessment import database_fields, resource_snapshot
 from .artifact_cleanup import POST_WORKSPACE_ID_OFFSET
 from .models import Step, StepResultRow, Workflow
 from .web_scope import is_protected_url, scope_state
@@ -900,12 +901,15 @@ class Database:
         return conn.execute("SELECT * FROM public.post_scripts WHERE id = %s", (post_script_id,)).fetchone()
 
     def load_agent_skills(self, conn, scan: dict[str, Any]) -> list[dict[str, Any]]:
+        snapshot = resource_snapshot(scan)
+        if snapshot is not None:
+            return [database_fields(row) for row in snapshot["skills"]]
         skill_ids = configured_agent_skill_ids(scan)
         target_kind = str(scan.get("target_kind") or "")
         is_web_target = target_kind in {"web_app", "domain", "domain_list"} or (
             not target_kind and str(scan.get("repo_kind") or "") == "web"
         )
-        compatible_profiles = ("all", "web2") if is_web_target else ("all", "repository")
+        compatible_profiles = ("all", "web2") if is_web_target else ("all", "repository", "web3")
         rows = []
         if skill_ids:
             rows = conn.execute(

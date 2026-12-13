@@ -77,7 +77,7 @@ def scan_context(scan: dict[str, Any]) -> dict[str, Any]:
         "target_url": redact_url_query(start_urls[0]) if start_urls else "",
         "target_domains": entries,
         "dependencies": scan.get("dependencies") or [],
-        "configuration": scan.get("configuration") or {},
+        "configuration": {key: value for key, value in (scan.get("configuration") or {}).items() if key != "assessment_snapshot"},
         "extra": scan.get("extra") or {},
         "workspace_root": scan.get("workspace_root") or "",
         "workspace_layout": scan.get("workspace_layout")

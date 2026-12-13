@@ -1,3 +1,4 @@
+import { snapshotAssessmentResources, validateEvaluationGateOrder } from '../lib/pahAssessment.js';
 import { Router } from 'express';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -901,9 +902,16 @@ router.post('/', async (req, res, next) => {
       // unioned with the stored array, so this also supports workflows saved before
       // the extra field existed. Every selected-config key must be supplied.
       const wfSteps = workflow.stepIds?.length
-        ? await tx.step.findMany({ where: { id: { in: workflow.stepIds } }, select: { content: true } })
+        ? await tx.step.findMany({ where: { id: { in: workflow.stepIds } }, })
         : [];
       const selectedPostScripts = queryPostScriptIds.map((id) => postScriptMap.get(id));
+      if (workflow.name === 'pah-full-audit-v2-evaluation') {
+        try {
+          validateEvaluationGateOrder(selectedPostScripts);
+        } catch (error) {
+          throw new ValidationError([{ field: 'post_script_ids', message: error.message }]);
+        }
+      }
       const expectedExtra = requiredScanExtraKeys(workflow, wfSteps, selectedPostScripts);
       const providedExtra = valid.extra && typeof valid.extra === 'object' ? valid.extra : {};
       const missingExtra = expectedExtra.filter((k) => {
@@ -945,6 +953,27 @@ router.post('/', async (req, res, next) => {
           agentSkillIds: queryAgentSkillIds.map((id) => BigInt(id)),
           configuration: {
             ...configurationObject,
+            assessment_snapshot: null,
+            ...(workflow.name === 'pah-full-audit-v2-evaluation'
+              ? {
+                  assessment_snapshot: snapshotAssessmentResources({
+                    workflow,
+                    steps: wfSteps,
+                    skills: agentSkills,
+                    postScripts: selectedPostScripts,
+                    rankers: rankersInSelectionOrder,
+                    settings: {
+                      model: valid.model,
+                      provider: valid.modelProvider,
+                      harness: valid.harness,
+                      thinkingEffort: valid.thinkingEffort,
+                      severityRanker,
+                      configuration: configurationObject,
+                    },
+                  }),
+                }
+              : {}),
+
             target_profile: valid.targetProfile,
             post_script_ids: configuredPostScriptIds,
             agent_skill_ids: configuredAgentSkillIds,
