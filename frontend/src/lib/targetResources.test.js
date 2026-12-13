@@ -28,6 +28,12 @@ describe('target resource selection', () => {
     expect(workflowsForSelection(workflows, 'web_app', 'web2').map(({ id }) => id)).toEqual([]);
   });
 
+  it('shows PAH under every repository profile', () => {
+    for (const profile of ['repository', 'web2', 'web3']) {
+      expect(workflowsForSelection(workflows, 'repository', profile).map(({ id }) => id)).toContain('pah');
+    }
+  });
+
   it('selects the agreed PAH core scripts for a Web3 profile in execution order', () => {
     const scripts = [
       { id: 'judge', name: 'PAH Judge', targetProfile: 'web3' },

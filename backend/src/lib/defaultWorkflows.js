@@ -75,9 +75,10 @@ export async function ensureDefaultWorkflows(client = prisma) {
 
     const installed = [];
     for (const workflow of DEFAULT_WORKFLOWS) {
+      let replacementVersion = 2;
       let existing = await tx.workflow.findFirst({
         where: { name: workflow.name },
-        orderBy: { insertedAt: 'asc' },
+        orderBy: { id: 'desc' },
         select: {
           id: true,
           stepIds: true,
@@ -129,33 +130,41 @@ export async function ensureDefaultWorkflows(client = prisma) {
       });
       if (existing) {
         if (!existing.stepIds?.length || existingSteps.length !== existing.stepIds.length) {
-          if (existing.managedBy === 'open-kritt' && !existing.stale) {
-            await tx.workflow.update({ where: { id: existing.id }, data: { stale: true } });
+          if (existing.managedBy !== 'open-kritt') continue;
+          if (!existing.stale) await tx.workflow.update({ where: { id: existing.id }, data: { stale: true } });
+          replacementVersion = Number(existing.resourceVersion || 1) + 1;
+          existing = null;
+        } else {
+          const currentParts = storedWorkflowParts(existing, existingSteps);
+          const refresh = managedResourceRefresh(existing, {
+            currentParts,
+            nextParts,
+            targetProfile,
+            resourceVersion: 3,
+            sourceRevision: DEFAULT_WORKFLOW_SOURCE_REVISION,
+          });
+          if (refresh.action === 'unchanged') continue;
+          if (refresh.action === 'preserve') continue;
+          if (refresh.action === 'adopt') {
+            await tx.workflow.update({ where: { id: existing.id }, data: { ...refresh.data, stale: false } });
+            continue;
           }
-          continue;
+          if (refresh.action === 'stale') {
+            if (!existing.stale) await tx.workflow.update({ where: { id: existing.id }, data: { stale: true } });
+            // Preserve edited historical content while restoring a clean default.
+            replacementVersion = Number(existing.resourceVersion || 1) + 1;
+            existing = null;
+          }
         }
-        const currentParts = storedWorkflowParts(existing, existingSteps);
-        const refresh = managedResourceRefresh(existing, {
-          currentParts,
-          nextParts,
-          targetProfile,
-          resourceVersion: 3,
-          sourceRevision: DEFAULT_WORKFLOW_SOURCE_REVISION,
-        });
-        if (refresh.action === 'unchanged') continue;
-        if (refresh.action === 'preserve') continue;
-        if (refresh.action === 'adopt') {
-          await tx.workflow.update({ where: { id: existing.id }, data: { ...refresh.data, stale: false } });
-          continue;
-        }
-        if (refresh.action === 'stale') {
-          if (!existing.stale) await tx.workflow.update({ where: { id: existing.id }, data: { stale: true } });
-          continue;
-        }
-        const scanCount = await tx.scan.count({ where: { workflowId: existing.id } });
-        if (scanCount > 0) {
-          if (!existing.stale) await tx.workflow.update({ where: { id: existing.id }, data: { stale: true } });
-          continue;
+        if (existing) {
+          const scanCount = await tx.scan.count({ where: { workflowId: existing.id } });
+          if (scanCount > 0) {
+            if (!existing.stale) await tx.workflow.update({ where: { id: existing.id }, data: { stale: true } });
+            // A scan keeps its original workflow and steps. Install a new version
+            // for new scans instead of hiding the only selectable default.
+            replacementVersion = Number(existing.resourceVersion || 1) + 1;
+            existing = null;
+          }
         }
       }
 
@@ -185,7 +194,9 @@ export async function ensureDefaultWorkflows(client = prisma) {
         description: workflow.description,
         stepIds,
         extra: workflow.extra || [],
-        ...(existing ? { resourceVersion: existing.resourceVersion + 1 } : nextMetadata),
+        ...(existing
+          ? { resourceVersion: existing.resourceVersion + 1 }
+          : { ...nextMetadata, resourceVersion: replacementVersion }),
         ...(existing
           ? {
               targetProfile,

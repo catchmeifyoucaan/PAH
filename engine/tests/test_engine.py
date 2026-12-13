@@ -393,6 +393,14 @@ def test_post_script_context_contains_finding_and_prior_enrichments():
     }
 
 
+def test_campaign_post_script_context_uses_stored_findings():
+    row = vuln(5, canonical=True, canonical_id=5, bounty_rank=2)
+    related = [{"id": "6", "json_answer": {"summary": "second finding"}, "pah_state": "candidate"}]
+    ctx = post_script_context(scan(), row, related_findings=related)
+    assert ctx["finding"] == row["json_answer"]
+    assert ctx["related_findings"] == related
+
+
 def test_configured_post_script_ids_preserve_primary_then_configuration_order():
     row = scan({"post_script_ids": [3, "4", {"id": 5}, 3, "bad"]})
     row["post_script_id"] = 2

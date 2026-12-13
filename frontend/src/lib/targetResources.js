@@ -43,7 +43,7 @@ export function workflowsForSelection(workflows, targetKind, profile) {
   return (Array.isArray(workflows) ? workflows : []).filter((workflow) => {
     if (workflow?.stale === true) return false;
     if (targetResourceMatches(workflow, targetKind, profile)) return true;
-    return targetKind === 'repository' && profile === 'repository' && resourceProfile(workflow) === 'web3';
+    return targetKind === 'repository' && resourceProfile(workflow) === 'web3';
   });
 }
 

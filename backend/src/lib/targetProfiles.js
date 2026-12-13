@@ -32,7 +32,7 @@ export function workflowSupportsScanSelection(workflow, targetKind, targetProfil
   if (workflow?.stale === true) return false;
   if (resourceSupportsTarget(workflow, targetKind, targetProfile)) return true;
   const workflowProfile = String(workflow?.targetProfile ?? workflow?.target_profile ?? 'all').toLowerCase();
-  return targetKind === 'repository' && targetProfile === 'repository' && workflowProfile === 'web3';
+  return targetKind === 'repository' && workflowProfile === 'web3';
 }
 
 function isPahResource(resource) {

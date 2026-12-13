@@ -1766,67 +1766,42 @@ export default function CreateScan() {
             </div>
           </div>
 
-          {/* ===================== EXTRA ===================== */}
-          <Label>5 · EXTRA</Label>
-          <div style={{ marginBottom: 28 }}>
-            {expectedExtra.length > 0 ? (
-              <>
-                <div style={{ fontSize: 12.5, color: 'var(--text-2)', margin: '-4px 0 12px' }}>
-                  The selected workflow and post-scripts reference{' '}
-                  <span className="mono" style={{ color: 'var(--accent)' }}>
-                    {'{{extra.…}}'}
-                  </span>{' '}
-                  keys. Provide a value for each.
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 12 }}>
-                  {expectedExtra.map((k) => (
-                    <Field key={k} label={`extra.${k}`}>
-                      <textarea
-                        value={form.extra[k] || ''}
-                        onChange={(e) => setExtra(k, e.target.value)}
-                        placeholder="required"
-                        spellCheck={false}
-                        className="mono"
-                        style={{
-                          width: '100%',
-                          minHeight: 180,
-                          padding: 12,
-                          border: '1px solid var(--border)',
-                          borderRadius: 8,
-                          background: 'var(--code-bg)',
-                          color: 'var(--text)',
-                          fontSize: 12,
-                          lineHeight: 1.6,
-                          outline: 'none',
-                          resize: 'vertical',
-                          borderColor: form.extra[k] && form.extra[k].trim() ? 'var(--border)' : 'var(--fail)',
-                        }}
-                      />
-                    </Field>
-                  ))}
-                </div>
-              </>
-            ) : (
-              <div
-                style={{
-                  fontSize: 12.5,
-                  color: 'var(--text-3)',
-                  border: '1px dashed var(--border)',
-                  borderRadius: 8,
-                  padding: '12px 14px',
-                }}
-              >
-                {selectedWorkflow ? (
-                  <>
-                    The selected workflow and post-scripts don’t reference any{' '}
-                    <span className="mono">{'{{extra.…}}'}</span> keys — nothing to fill in here.
-                  </>
-                ) : (
-                  'Select a workflow to see its extra keys.'
-                )}
+          {/* ===================== SCRIPT INPUTS ===================== */}
+          {expectedExtra.length > 0 && <Label>5 · Script inputs</Label>}
+          {expectedExtra.length > 0 && (
+            <div style={{ marginBottom: 28 }}>
+              <div style={{ fontSize: 12.5, color: 'var(--text-2)', margin: '-4px 0 12px' }}>
+                These scripts need information the scan cannot infer. Program policy should include its source and date.
               </div>
-            )}
-          </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 12 }}>
+                {expectedExtra.map((k) => (
+                  <Field key={k} label={`extra.${k}`}>
+                    <textarea
+                      value={form.extra[k] || ''}
+                      onChange={(e) => setExtra(k, e.target.value)}
+                      placeholder={k === 'pah_program_context' ? 'Program policy: name, URL, date, scope, exclusions and payout rules' : 'Required by the selected script'}
+                      spellCheck={false}
+                      className="mono"
+                      style={{
+                        width: '100%',
+                        minHeight: 90,
+                        padding: 12,
+                        border: '1px solid var(--border)',
+                        borderRadius: 8,
+                        background: 'var(--code-bg)',
+                        color: 'var(--text)',
+                        fontSize: 12,
+                        lineHeight: 1.6,
+                        outline: 'none',
+                        resize: 'vertical',
+                        borderColor: form.extra[k] && form.extra[k].trim() ? 'var(--border)' : 'var(--fail)',
+                      }}
+                    />
+                  </Field>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* ===================== MODEL & HARNESS ===================== */}
           <Label>6 · MODEL &amp; HARNESS</Label>

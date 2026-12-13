@@ -5,8 +5,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from .assessment_execution import record_blocked_gates, record_gate_evaluation
 from .assessment import database_fields, resource_snapshot
+from .assessment_execution import record_blocked_gates, record_gate_evaluation
 from .claude_auth import ClaudeCredentialRateLimited
 from .db import now_utc
 from .harnesses import (
@@ -1222,7 +1222,8 @@ class PostProcessor:
                 (_int(row["id"]),),
             ).fetchall()
             related_findings = None
-            if str(post_script.get("name")) == "pah-chain-composition v2 evaluation":
+            script_name = str(post_script.get("name") or "")
+            if script_name == "pah-chain-composition v2 evaluation":
                 related_findings = conn.execute(
                     """
                     SELECT v.id::text, v.json_answer, v.pah_state
@@ -1235,6 +1236,17 @@ class PostProcessor:
                           AND a.kind = 'runtime_execution'
                       )
                     ORDER BY v.id LIMIT 50
+                    """,
+                    (scan_id, _int(row["id"])),
+                ).fetchall()
+            elif script_name in {"pah-chain-composition", "pah-coverage-update"}:
+                related_findings = conn.execute(
+                    """
+                    SELECT v.id::text, v.json_answer, v.pah_state
+                    FROM workflows.vulnerabilities v
+                    WHERE v.scan_id = %s AND v.id <> %s
+                      AND v.dedupe_is_canonical = true
+                    ORDER BY v.id LIMIT 200
                     """,
                     (scan_id, _int(row["id"])),
                 ).fetchall()
