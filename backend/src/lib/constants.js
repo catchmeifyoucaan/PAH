@@ -34,7 +34,18 @@ export const OPTIONAL_VULN_KEYS = ['exploitable'];
 
 // Structured post-processing context. `finding` contains the complete terminal
 // workflow output and `enrichments` contains earlier post-script artifacts.
-export const POST_SCRIPT_CONTEXT_KEYS = ['finding', 'enrichments'];
+export const POST_SCRIPT_CONTEXT_KEYS = [
+  'finding',
+  'enrichments',
+  'related_findings',
+  'stored_pah_state',
+  'verified_artifacts',
+  'program_policy',
+  'campaign_context',
+  'scan_findings',
+  'scan_results_by_component',
+  'coverage_backlog',
+];
 
 // A post-script may only reference these keys (scan context + finding fields).
 // It must NOT define output keys that collide with any of them.

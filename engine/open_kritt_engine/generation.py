@@ -42,7 +42,22 @@ REQUIRED_VULN_KEY_TYPES = {
 }
 OPTIONAL_VULN_KEY_TYPES = {"exploitable": "boolean"}
 POST_SCRIPT_GENERATION_INPUT_KEYS = frozenset(
-    (*BUILTIN_KEYS, EXTRA_KEY, *REQUIRED_VULN_KEY_TYPES, *OPTIONAL_VULN_KEY_TYPES)
+    (
+        *BUILTIN_KEYS,
+        EXTRA_KEY,
+        *REQUIRED_VULN_KEY_TYPES,
+        *OPTIONAL_VULN_KEY_TYPES,
+        "finding",
+        "enrichments",
+        "related_findings",
+        "stored_pah_state",
+        "verified_artifacts",
+        "program_policy",
+        "campaign_context",
+        "scan_findings",
+        "scan_results_by_component",
+        "coverage_backlog",
+    )
 )
 RESERVED_POST_SCRIPT_KEYS = POST_SCRIPT_GENERATION_INPUT_KEYS
 POST_SCRIPT_MARKDOWN_OUTPUT_KEYS = frozenset({"_reserved_report", "_reserved_poc"})

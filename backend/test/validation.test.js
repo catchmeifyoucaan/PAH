@@ -244,6 +244,11 @@ test('validatePostScript accepts scan, finding, and dynamic extra values', () =>
   assert.deepEqual(valid.outputFormat, { _chip_risk: 'string' });
 });
 
+test('validatePostScript accepts automatic post-processing evidence', () => {
+  const content = '{{program_policy}} {{campaign_context}} {{scan_findings}} {{coverage_backlog}}';
+  assert.equal(validatePostScript({ name: 'runtime-context', content, outputFormat: { verdict: 'string' } }).content, content);
+});
+
 test('validatePostScript rejects keys outside the supported scan and finding context', () => {
   assert.throws(
     () =>

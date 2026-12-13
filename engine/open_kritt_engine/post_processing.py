@@ -456,6 +456,7 @@ def post_script_context(
     enrichments: list[dict[str, Any]] | None = None,
     related_findings: list[dict[str, Any]] | None = None,
     verified_artifacts: list[dict[str, Any]] | None = None,
+    scan_artifacts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     answer = vulnerability.get("json_answer") if isinstance(vulnerability.get("json_answer"), dict) else {}
     return {
@@ -463,14 +464,89 @@ def post_script_context(
         **answer,
         "finding": answer,
         **({"related_findings": related_findings} if related_findings is not None else {}),
-        **({"stored_pah_state": vulnerability.get("pah_state", "candidate"),
-            "verified_artifacts": verified_artifacts} if verified_artifacts is not None else {}),
+        **(
+            {"stored_pah_state": vulnerability.get("pah_state", "candidate"), "verified_artifacts": verified_artifacts}
+            if verified_artifacts is not None
+            else {}
+        ),
         "enrichments": {
             str(item["post_script_name"]): item.get("result")
             for item in (enrichments or [])
             if item.get("post_script_name")
         },
+        **(scan_artifacts or {}),
     }
+
+
+def load_post_script_scan_artifacts(
+    conn, scan_id: int, vulnerability: dict[str, Any], needed: set[str] | None = None
+) -> dict[str, Any]:
+    """Read evidence that exists when a post-script runs, not when a scan is created."""
+    needed = needed if needed is not None else {
+        "program_policy",
+        "campaign_context",
+        "scan_findings",
+        "scan_results_by_component",
+        "coverage_backlog",
+    }
+    artifacts: dict[str, Any] = {}
+    if {"campaign_context", "coverage_backlog"} & needed:
+        campaign = conn.execute(
+            """SELECT config, coverage_backlog FROM public.pah_campaigns
+               WHERE scan_id = %s ORDER BY id DESC LIMIT 1""",
+            (scan_id,),
+        ).fetchone()
+        artifacts["campaign_context"] = (
+            campaign["config"]
+            if campaign
+            else {"status": "unavailable", "reason": "No PAH campaign is linked to this scan."}
+        )
+        artifacts["coverage_backlog"] = (
+            campaign["coverage_backlog"]
+            if campaign and campaign["coverage_backlog"] is not None
+            else {"status": "unavailable"}
+        )
+    if {"scan_findings", "scan_results_by_component"} & needed:
+        findings = conn.execute(
+            """SELECT id::text, json_answer, pah_state FROM workflows.vulnerabilities
+               WHERE scan_id = %s AND dedupe_is_canonical = true ORDER BY id LIMIT 201""",
+            (scan_id,),
+        ).fetchall()
+        truncated = len(findings) > 200
+        findings = findings[:200]
+        by_component: dict[str, list[dict[str, Any]]] = {}
+        for finding in findings:
+            data = finding.get("json_answer") if isinstance(finding.get("json_answer"), dict) else {}
+            by_component.setdefault(str(data.get("file_path") or "unknown"), []).append(finding)
+        artifacts["scan_findings"] = {"items": findings, "truncated": truncated}
+        artifacts["scan_results_by_component"] = {"components": by_component, "truncated": truncated}
+    if "program_policy" not in needed:
+        return artifacts
+    answer = vulnerability.get("json_answer") if isinstance(vulnerability.get("json_answer"), dict) else {}
+    slug = str(vulnerability.get("pah_program_slug") or answer.get("program_slug") or "").strip()
+    snapshots = conn.execute(
+        """SELECT program_slug, source_url, source_sha256, captured_at, rules
+           FROM public.pah_program_snapshots WHERE scan_id = %s
+           ORDER BY captured_at DESC, id DESC LIMIT 50""",
+        (scan_id,),
+    ).fetchall()
+    matching = next((row for row in snapshots if row["program_slug"] == slug), None) if slug else None
+    if not slug and matching is None and len({row["program_slug"] for row in snapshots}) == 1:
+        matching = snapshots[0]
+    program_policy = (
+        {
+            "status": "available",
+            "program_slug": matching["program_slug"],
+            "source_url": matching["source_url"],
+            "source_sha256": matching["source_sha256"],
+            "captured_at": matching["captured_at"].isoformat(),
+            "rules": matching["rules"],
+        }
+        if matching
+        else {"status": "unavailable", "reason": "No unambiguous program policy snapshot exists for this scan."}
+    )
+    artifacts["program_policy"] = program_policy
+    return artifacts
 
 
 def configured_post_script_ids(scan: dict[str, Any]) -> list[int]:
@@ -1165,7 +1241,9 @@ class PostProcessor:
             post_script = None
             row = None
             for candidate_script in post_scripts:
-                allowed_states = PAH_POST_SCRIPT_PREREQUISITES.get(str(candidate_script.get("name") or "").removesuffix(" v2 evaluation"))
+                allowed_states = PAH_POST_SCRIPT_PREREQUISITES.get(
+                    str(candidate_script.get("name") or "").removesuffix(" v2 evaluation")
+                )
                 candidate_row = conn.execute(
                     """
                     SELECT v.*
@@ -1207,7 +1285,10 @@ class PostProcessor:
                 if self.db.count_running_post_process(conn, scan_id, "post_script"):
                     return False
                 record_blocked_gates(
-                    conn, scan_id=scan_id, scripts=post_scripts, prerequisites=PAH_POST_SCRIPT_PREREQUISITES,
+                    conn,
+                    scan_id=scan_id,
+                    scripts=post_scripts,
+                    prerequisites=PAH_POST_SCRIPT_PREREQUISITES,
                 )
                 self.db.set_scan_status_if_current(conn, scan_id, "post_processing", "completed")
                 conn.commit()
@@ -1262,6 +1343,15 @@ class PostProcessor:
                     (scan_id, _int(row["id"])),
                 ).fetchall()
             prompt_template = post_script["content"]
+            derived_keys = (
+                "program_policy",
+                "campaign_context",
+                "scan_findings",
+                "scan_results_by_component",
+                "coverage_backlog",
+            )
+            needed = {key for key in derived_keys if "{{" + key + "}}" in prompt_template}
+            scan_artifacts = load_post_script_scan_artifacts(conn, scan_id, row, needed) if needed else None
             if str(post_script.get("name") or "").strip().casefold() == "patched since":
                 prompt_template = patched_since_prompt(prompt_template)
             started = now_utc()
@@ -1303,7 +1393,9 @@ class PostProcessor:
                 schema=schema,
                 validator=validator,
                 prompt_template=prompt_template,
-                prompt_context=post_script_context(current, row, enrichment_rows, related_findings, verified_artifacts),
+                prompt_context=post_script_context(
+                    current, row, enrichment_rows, related_findings, verified_artifacts, scan_artifacts
+                ),
                 multi_output=False,
                 kind="post_script",
             )
@@ -1322,8 +1414,11 @@ class PostProcessor:
                     stub_explanation=(payload.get("stub_explanation") or "").strip() or None,
                 )
                 record_gate_evaluation(
-                    conn, scan_id=scan_id, vulnerability_id=_int(row["id"]),
-                    script_name=post_script["name"], result=result,
+                    conn,
+                    scan_id=scan_id,
+                    vulnerability_id=_int(row["id"]),
+                    script_name=post_script["name"],
+                    result=result,
                 )
                 if execution_capture is not None:
                     self.db.insert_pah_artifact(

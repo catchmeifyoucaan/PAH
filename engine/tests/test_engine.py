@@ -31,6 +31,7 @@ from open_kritt_engine.post_processing import (
     dedupe_batch,
     dedupe_mapping_from_clusters,
     dedupe_schema,
+    load_post_script_scan_artifacts,
     post_script_context,
     rank_updates_from_payload,
     ranker_batch,
@@ -399,6 +400,34 @@ def test_campaign_post_script_context_uses_stored_findings():
     ctx = post_script_context(scan(), row, related_findings=related)
     assert ctx["finding"] == row["json_answer"]
     assert ctx["related_findings"] == related
+
+
+def test_post_script_scan_artifacts_are_derived_at_execution_time():
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+        def fetchall(self):
+            return self.rows
+
+    class Connection:
+        def execute(self, query, params):
+            assert params == (7,)
+            if "pah_campaigns" in query:
+                return Result([{"config": {"mode": "discovery"}, "coverage_backlog": {"vault": "medium"}}])
+            if "pah_program_snapshots" in query:
+                return Result([])
+            return Result([{"id": "5", "json_answer": {"file_path": "Vault.sol"}, "pah_state": "candidate"}])
+
+    artifacts = load_post_script_scan_artifacts(Connection(), 7, {"json_answer": {}})
+    assert artifacts["campaign_context"] == {"mode": "discovery"}
+    assert artifacts["scan_results_by_component"]["components"]["Vault.sol"][0]["id"] == "5"
+    assert artifacts["scan_findings"]["truncated"] is False
+    assert artifacts["coverage_backlog"] == {"vault": "medium"}
+    assert artifacts["program_policy"]["status"] == "unavailable"
 
 
 def test_configured_post_script_ids_preserve_primary_then_configuration_order():
@@ -1532,8 +1561,7 @@ def test_harness_process_errors_do_not_echo_command_or_provider_output(monkeypat
         ),
         ('{"status":503,"error":"upstream unavailable"}', "provider_unavailable", True),
         (
-            '{"type":"error","message":"The reasoning_content in the thinking mode must be '
-            'passed back to the API"}',
+            '{"type":"error","message":"The reasoning_content in the thinking mode must be passed back to the API"}',
             "provider_rejected",
             True,
         ),
@@ -2665,7 +2693,9 @@ def test_dedupe_trace_keeps_raw_response_if_durable_capture_fails(monkeypatch, t
             return HarnessResult(
                 payload=marked({"clusters": [{"ids": [2, 2], "reason": "repeated"}]}),
                 usage={"total_tokens": 3},
-                output=HarnessOutput(stdout="raw response that could not be saved", stderr="capture error", returncode=0),
+                output=HarnessOutput(
+                    stdout="raw response that could not be saved", stderr="capture error", returncode=0
+                ),
             )
 
     processor = PostProcessor(SimpleNamespace(data_dir=str(tmp_path), github_token=None), FakePostDb())
