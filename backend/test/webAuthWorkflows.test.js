@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { normalizeAuthProfiles } from '../src/lib/validation.js';
+import { normalizeAuthProfiles, validateWorkflow } from '../src/lib/validation.js';
 import {
   ensureWebWorkflow,
   isWebWorkflowName,
@@ -43,29 +43,31 @@ test('auth profiles reject inline secrets and unsafe filenames', () => {
   assert.ok(errors.some((item) => item.field === 'auth_profiles[4].label'));
 });
 
-test('the auto workflow is written per target and points at workspace files', () => {
+test('the shared auto workflow describes the live campaign and points at workspace files', () => {
   const draft = webWorkflowDraft({ kind: 'domain_list', entries: ['a.test', 'b.test'] });
-  assert.equal(draft.name, 'Web target — a.test +1 — autonomous');
+  assert.equal(draft.name, 'Web target — autonomous v4');
   assert.equal(isWebWorkflowName(draft.name), true);
-  assert.match(draft.description, /domain list/);
-  assert.match(draft.levels[0].steps[0].content, /a\.test, b\.test/);
+  assert.match(draft.description, /campaign engine/);
+  assert.equal(draft.levels.length, 4);
+  assert.match(draft.levels[0].steps[0].content, /page budget/);
   assert.match(draft.levels[0].steps[0].content, /TARGET\.json/);
   assert.match(draft.levels[0].steps[0].content, /SCOPE\.json/);
   assert.equal(draft.levels.at(-1).outputFormat.title, 'string');
+  assert.equal(validateWorkflow(draft).name, draft.name);
 });
 
-test('each target host gets its own workflow name', () => {
+test('all live targets use the same workflow resource', () => {
   const app = webWorkflowName({ kind: 'web_app', startUrls: ['https://App.Example.com/login'] });
   const other = webWorkflowName({ kind: 'web_app', startUrls: ['https://other.example.com'] });
   const domain = webWorkflowName({ kind: 'domain', entries: ['App.Example.com'] });
-  assert.equal(app, 'Web target — app.example.com — autonomous');
-  assert.notEqual(app, other);
-  assert.equal(domain, app, 'the same host reuses its workflow regardless of target kind');
-  assert.equal(webWorkflowName({ kind: 'domain', entries: [] }), 'Web target — autonomous');
+  assert.equal(app, 'Web target — autonomous v4');
+  assert.equal(app, other);
+  assert.equal(domain, app);
+  assert.equal(webWorkflowName({ kind: 'domain', entries: [] }), app);
 });
 
-test('ensureWebWorkflow reuses the workflow for the same target only', async () => {
-  const existing = { id: 5n, name: 'Web target — a.test — autonomous' };
+test('ensureWebWorkflow reuses the shared workflow', async () => {
+  const existing = { id: 5n, name: 'Web target — autonomous v4' };
   let queriedName;
   const prisma = {
     workflow: {
@@ -75,12 +77,12 @@ test('ensureWebWorkflow reuses the workflow for the same target only', async () 
       },
     },
     $transaction: async () => {
-      throw new Error('must not create a second workflow for the same target');
+      throw new Error('must not create a second shared workflow');
     },
   };
   const target = { kind: 'domain', entries: ['a.test'] };
   assert.equal(await ensureWebWorkflow(prisma, target), existing);
-  assert.equal(queriedName, 'Web target — a.test — autonomous');
+  assert.equal(queriedName, 'Web target — autonomous v4');
 });
 
 test('ensureWebWorkflow writes a new workflow for a new target', async () => {
@@ -100,7 +102,7 @@ test('ensureWebWorkflow writes a new workflow for a new target', async () => {
   };
   const created = await ensureWebWorkflow(prisma, { kind: 'web_app', startUrls: ['https://new.example.com'] });
   assert.equal(created.id, 9n);
-  assert.equal(createdName, 'Web target — new.example.com — autonomous');
+  assert.equal(createdName, 'Web target — autonomous v4');
 });
 
 test('evidence serialization keeps the decisive assertion and replay command', () => {

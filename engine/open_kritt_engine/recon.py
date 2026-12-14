@@ -127,6 +127,8 @@ def _run_cancellable_recon_command(
             return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
         except subprocess.TimeoutExpired:
             input_value = None
+
+
 JS_REQUEST_RE = re.compile(
     r"""\b(?P<callee>fetch|axios\.(?P<axios_method>get|post|put|patch|delete|head|options))\s*\(\s*[\"'\x60](?P<url>[^\"'\x60]+)[\"'\x60]""",
     re.IGNORECASE,
@@ -381,6 +383,12 @@ def recon_plan(
                 "-silent",
                 "-jsonl",
                 "-jc",
+                "-d",
+                "1",
+                "-rl",
+                "2",
+                "-c",
+                "2",
                 # Keep route and response metadata, but do not retain raw
                 # requests or full response bodies in the workspace JSONL.
                 "-omit-raw",
@@ -627,6 +635,14 @@ def _crawl_visit_key(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path or "/", urlencode(query_names), ""))
 
 
+def _crawl_family_key(url: str) -> str:
+    """Group repeated object URLs while retaining their concrete routes in inventory."""
+    parts = urlsplit(_crawl_visit_key(url))
+    path = re.sub(r"/[0-9]+(?=/|$)", "/{id}", parts.path)
+    path = re.sub(r"/[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}(?=/|$)", "/{id}", path)
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+
+
 def _add_openapi_routes(
     stream, url: str, policy: dict[str, Any], allowed_hosts: set[str], add_endpoint, diagnostics
 ) -> None:
@@ -852,6 +868,16 @@ def _crawl_start_urls(
     flush_surface("fallback_crawl")
 
     queued = {_crawl_visit_key(url) for url, _asset_kind in queue}
+    try:
+        max_pages = max(10, min(5000, int(policy.get("max_recon_pages") or 250)))
+    except (TypeError, ValueError):
+        max_pages = 250
+    page_fetches = 0
+    asset_fetches = 0
+    page_fetches_by_host: dict[str, int] = {}
+    page_fetches_by_family: dict[str, int] = {}
+    deferred_pages = 0
+    deferred_assets = 0
     while queue:
         if _recon_cancelled(cancel_check):
             raise ReconCancelled("Web recon was cancelled because its scan stopped.")
@@ -863,6 +889,23 @@ def _crawl_start_urls(
             continue
         seen_pages.add(page_key)
         host = host_from_url(url)
+        if asset_kind == "page":
+            family = _crawl_family_key(url)
+            if (
+                page_fetches >= max_pages
+                or page_fetches_by_host.get(host, 0) >= min(80, max_pages)
+                or page_fetches_by_family.get(family, 0) >= 2
+            ):
+                deferred_pages += 1
+                continue
+            page_fetches += 1
+            page_fetches_by_host[host] = page_fetches_by_host.get(host, 0) + 1
+            page_fetches_by_family[family] = page_fetches_by_family.get(family, 0) + 1
+        elif asset_fetches >= min(100, max_pages):
+            deferred_assets += 1
+            continue
+        else:
+            asset_fetches += 1
         delay = min_interval - (time.monotonic() - last_request_by_host.get(host, 0.0))
         if delay > 0:
             time.sleep(delay)
@@ -1369,6 +1412,18 @@ def _crawl_start_urls(
             enqueue_asset(raw_manifest, "manifest", parent_url=url)
         flush_surface("fallback_crawl")
 
+    if crawl_diagnostics is not None and (deferred_pages or deferred_assets):
+        crawl_diagnostics.append(
+            {
+                "kind": "recon_deferred",
+                "reason": "page or route-family sample budget reached",
+                "fetched_pages": page_fetches,
+                "fetched_assets": asset_fetches,
+                "deferred_pages": deferred_pages,
+                "deferred_assets": deferred_assets,
+                "max_recon_pages": max_pages,
+            }
+        )
     return result
 
 
@@ -1860,6 +1915,7 @@ def run_recon(
             step_env = dict(step_env or {})
             step_env["HOME"] = gau_temp.name
             step_env["XDG_CONFIG_HOME"] = str(Path(gau_temp.name) / ".config")
+        step_timeout = min(timeout_seconds, 60) if step.name == "katana" else timeout_seconds
         try:
             if step.name == "katana" and surface_callback:
                 progress(
@@ -1873,7 +1929,7 @@ def run_recon(
                     argv=step_argv,
                     cwd=str(root),
                     env=step_env,
-                    timeout=timeout_seconds,
+                    timeout=step_timeout,
                     cancel_check=cancel_check,
                 )
             else:
@@ -1882,7 +1938,7 @@ def run_recon(
                         step_argv,
                         cwd=str(root),
                         env=step_env,
-                        timeout=timeout_seconds,
+                        timeout=step_timeout,
                         cancel_check=cancel_check,
                     )
                     if runner is subprocess.run and cancel_check is not None
@@ -1892,7 +1948,7 @@ def run_recon(
                         env=step_env,
                         capture_output=True,
                         text=True,
-                        timeout=timeout_seconds,
+                        timeout=step_timeout,
                         check=False,
                     )
                 )
@@ -2315,10 +2371,8 @@ def run_recon(
         and not _is_static_asset(str(row.get("url") or ""))
         and _in_scope_url(str(row.get("url") or ""), effective_policy, set(active_hosts))
     }
-    # Katana v1.1.1 has a default depth of three when no -d is supplied. Keep
-    # it as a fast mapper, then let the scoped fallback walk every discovered
-    # host recursively so Katana's default cannot silently become the scan's
-    # route-coverage ceiling.
+    # Use Katana for a shallow map; the scoped fallback samples route families
+    # and records pages it deferred for later evidence-backed investigation.
     fallback_hosts = set(active_hosts)
     fallback_start_urls = [url for url in start_urls if host_from_url(url) in fallback_hosts]
     for host in sorted(fallback_hosts):
@@ -2357,7 +2411,8 @@ def run_recon(
         "fallback_routes": len(fallback_rows),
         "script_analysis_hosts": len(script_hosts),
         "fallback_followed_discovered_pages": True,
-        "fallback_reason": "recursive in-scope fallback complements Katana on every discovered host",
+        "fallback_reason": "bounded in-scope fallback samples discovered route families",
+        "max_recon_pages": effective_policy.get("max_recon_pages") or 250,
         "response_stream_chunk_bytes": CRAWL_READ_CHUNK_BYTES,
         "response_body_limit_bytes": None,
         "request_timeout_seconds": CRAWL_TIMEOUT_SECONDS,

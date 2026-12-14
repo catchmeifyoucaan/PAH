@@ -60,6 +60,26 @@ def test_plan_only_targets_attackable_hosts():
     assert planned[0]["priority"] >= planned[-1]["priority"]
 
 
+def test_plan_groups_repeated_object_routes_and_records_deferred_members():
+    endpoints = [
+        {
+            "id": index,
+            "target_id": 1,
+            "method": "GET",
+            "url": f"https://app.test/items/{index}?q=x",
+            "path": f"/items/{index}",
+            "params": ["q"],
+        }
+        for index in range(1, 101)
+    ]
+    planned = plan_tasks(surface(endpoints), limit=10)
+    assert len(planned) == len({task["vuln_class"] for task in planned})
+    assert len(planned) <= 10
+    assert all(task["input"]["family_member_count"] == 100 for task in planned)
+    assert all(len(task["input"]["candidate_routes"]) == 3 for task in planned)
+    assert all(task["input"]["family_deferred_count"] == 97 for task in planned)
+
+
 def test_plan_is_empty_without_an_attackable_host():
     planned = plan_tasks(
         surface(
@@ -179,11 +199,14 @@ def test_object_authorization_checks_keep_each_object_route_separate():
     planned = plan_tasks(target)
     object_tasks = [task for task in planned if task["vuln_class"] in {"idor", "broken_object_property_authorization"}]
 
-    assert {task["endpoint_id"] for task in object_tasks} == {41, 42}
-    assert all(len(task["input"]["candidate_routes"]) == 1 for task in object_tasks)
+    assert {task["endpoint_id"] for task in object_tasks} == {41}
+    assert all(
+        {route["endpoint_id"] for route in task["input"]["candidate_routes"]} == {41, 42} for task in object_tasks
+    )
+    assert all(task["input"]["family_deferred_count"] == 0 for task in object_tasks)
 
 
-def test_route_tasks_keep_each_route_individually_auditable():
+def test_route_tasks_sample_equivalent_routes_and_keep_deferred_count():
     target = surface(
         [
             {
@@ -201,7 +224,8 @@ def test_route_tasks_keep_each_route_individually_auditable():
     planned = plan_tasks(target)
 
     assert planned
-    assert all(len(task["input"]["candidate_routes"]) == 1 for task in planned)
+    assert all(len(task["input"]["candidate_routes"]) == 3 for task in planned)
+    assert all(task["input"]["family_deferred_count"] == 12 for task in planned)
 
 
 def test_legacy_solver_budgets_do_not_limit_campaign_work():

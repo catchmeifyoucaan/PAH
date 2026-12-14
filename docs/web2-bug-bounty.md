@@ -1,6 +1,6 @@
 # Web2 bug bounty scans
 
-Open·kritt keeps live Web2 scans target-first: enter a web app, domain, or domain list and start the hunt. The target kind selects a Web2 workflow and compatible methodology resources. It does not create a separate evidence-review job.
+Open·kritt keeps live Web2 scans target-first: enter a web app, domain, or domain list and start the hunt. Auto selection uses one shared Web target workflow v4. Its four displayed stages describe the campaign, while the live campaign engine schedules recon, lead-agent turns, delegated branches, validation, and reporting directly. Target URLs and scope are read from each scan's runtime files. Earlier host-specific managed workflows are hidden from new-scan selection; scans already using them retain their recorded workflow.
 
 ## Target-aware defaults
 
@@ -41,9 +41,14 @@ The current fixture run reports:
 | Expected role pairs planned | 9/9 (100%) |
 | Expected route/class pairs planned | 17/17 (100%) |
 | Tasks for out-of-scope targets | 0 |
-| Known positive validator cases confirmed | 3/3 |
+| Known positive validator cases confirmed | 2/3 |
+| SQL differential retained as a signal | 1/1 |
 | Negative controls wrongly confirmed | 0/2 |
 | Repeated validator verdict agreement | 100% |
 | Incomplete authentication surfaced | auditor profile |
 
-These numbers describe a small synthetic planner/validator fixture, not live-target accuracy or a full scan. The benchmark does not exercise Open·kritt browser automation, SSO, OTP/mailbox retrieval, real authorization policy, byte-identical HTTP replay, or an automated business-logic proof. Those require additional authorized fixtures before the metrics can support broader claims.
+These numbers describe a small synthetic planner/validator fixture, not live-target accuracy or a full scan. The SQL differential remains a signal because response-size differences alone are insufficient proof. The role-boundary case uses an explicit marker from a controlled object. The benchmark does not exercise Open·kritt browser automation, SSO, OTP/mailbox retrieval, real authorization policy, byte-identical HTTP replay, or an automated business-logic proof. Those require additional authorized fixtures before the metrics can support broader claims.
+
+## Bounded live discovery
+
+Recursive fallback discovery fetches up to 250 pages per recon run by default, sampling at most two pages from a route family and 80 per host. The scan records skipped pages as deferred work. Katana uses one crawl level, two requests per second, and a 60-second process timeout. The lead agent can make up to 60 scoped broker requests per turn, and each delegated branch up to 30. A campaign time budget defaults to one hour. These are independent limits; browser and command-line traffic through the scope proxy is rate-limited but is not covered by the broker request counter. Adjust the page budget in scan scope settings, or set the `ENGINE_WEB_*` defaults in `.env` for later turns.

@@ -32,12 +32,17 @@ import Pagination from '../components/Pagination.jsx';
 import { ResourceProvenance } from '../components/TargetProfileSelect.jsx';
 
 const AUTO_WORKFLOW_ID = '__auto_web__';
-const TARGET_WORKFLOW_RE = /^web target — .+ — autonomous(?: v\d+)?$/i;
+const TARGET_WORKFLOW_RE = /^web target — (?:.+ — )?autonomous(?: v\d+)?$/i;
 const isTargetWorkflowName = (name) => TARGET_WORKFLOW_RE.test(String(name || '').trim());
+const CURRENT_WEB_WORKFLOW = 'Web target — autonomous v4';
+const isOldManagedWebWorkflow = (workflow) =>
+  workflow?.managedBy === 'open-kritt' &&
+  isTargetWorkflowName(workflow.name) &&
+  workflow.name !== CURRENT_WEB_WORKFLOW;
 const AUTO_WORKFLOW_OPTION = {
   id: AUTO_WORKFLOW_ID,
-  name: 'Auto — target-aware workflow',
-  description: 'Choose or write a live-target workflow from the target kind and scope.',
+  name: 'Auto — shared Web2 campaign',
+  description: 'Use the shared Web2 campaign; the live engine uses the scan target and scope at runtime.',
   stepCount: 2,
   auto: true,
 };
@@ -210,6 +215,7 @@ export default function CreateScan() {
     webContextFiles: [], // In-memory imports; the API stores only parsed route metadata.
     scopeMode: 'standard',
     scopeRate: '5',
+    reconPageBudget: '250',
     scopeStates: {}, // host -> attackable | visit_only | blocked
     authProfiles: [], // [{ label, kind, role, secretRef }] — metadata only, never secrets
     controlledTestObjects: [], // Synthetic, operator-owned objects for deterministic role checks.
@@ -407,7 +413,9 @@ export default function CreateScan() {
   const targetProfile = scanTargetProfile(form.targetKind, form.targetProfile);
   const workflowOptions = [
     ...(form.targetKind === 'repository' ? [] : [AUTO_WORKFLOW_OPTION]),
-    ...workflowsForSelection(useNewestFirst(refData?.workflows), form.targetKind, targetProfile),
+    ...workflowsForSelection(useNewestFirst(refData?.workflows), form.targetKind, targetProfile).filter(
+      (workflow) => !isOldManagedWebWorkflow(workflow)
+    ),
   ];
   const agentSkills = resourcesForManualSelection(
     useNewestFirst(refData?.agentSkills),
@@ -540,12 +548,10 @@ export default function CreateScan() {
   })();
   const scopeStateFor = (host) => form.scopeStates[host] || 'attackable';
   const setScopeState = (host, state) => set({ scopeStates: { ...form.scopeStates, [host]: state } });
-  const targetWorkflowChoices = refData.workflows.filter((w) => isTargetWorkflowName(w.name));
-  const autoTargetWorkflowName = (() => {
-    if (!scopeHosts.length) return 'Web target — autonomous';
-    const host = scopeHosts[0].slice(0, 80);
-    return `Web target — ${host}${scopeHosts.length > 1 ? ` +${scopeHosts.length - 1}` : ''} — autonomous`;
-  })();
+  const targetWorkflowChoices = refData.workflows.filter(
+    (workflow) => isTargetWorkflowName(workflow.name) && !isOldManagedWebWorkflow(workflow)
+  );
+  const autoTargetWorkflowName = CURRENT_WEB_WORKFLOW;
   const targetWorkflowValue =
     form.workflowId === AUTO_WORKFLOW_ID
       ? AUTO_WORKFLOW_ID
@@ -585,7 +591,10 @@ export default function CreateScan() {
   const scopeLimitsValid =
     /^\d+$/.test(form.scopeRate.trim()) &&
     Number(form.scopeRate) >= 1 &&
-    Number(form.scopeRate) <= 50;
+    Number(form.scopeRate) <= 50 &&
+    /^\d+$/.test(form.reconPageBudget.trim()) &&
+    Number(form.reconPageBudget) >= 10 &&
+    Number(form.reconPageBudget) <= 5000;
 
   const checkTarget = async () => {
     if (preflight.busy) return;
@@ -758,6 +767,7 @@ export default function CreateScan() {
                 source: 'uploaded',
               })),
               rate_limit_rps: Number(form.scopeRate),
+              max_recon_pages: Number(form.reconPageBudget),
             },
             ...(form.webContextFiles?.length
               ? { web_context_files: form.webContextFiles.map(({ filename, content }) => ({ filename, content })) }
@@ -1295,8 +1305,16 @@ export default function CreateScan() {
                       style={{ borderColor: scopeLimitsValid ? 'var(--border)' : 'var(--fail)' }}
                     />
                   </Field>
+                  <Field label="recursive recon page budget" small>
+                    <Input
+                      mono
+                      small
+                      value={form.reconPageBudget}
+                      onChange={(e) => set({ reconPageBudget: e.target.value })}
+                    />
+                  </Field>
                 </div>
-                {!scopeLimitsValid && <FieldError>Use a request rate between 1 and 50 per second per host.</FieldError>}
+                {!scopeLimitsValid && <FieldError>Use a rate of 1–50 per second and a page budget of 10–5,000.</FieldError>}
 
                 {preflight.error && <FieldError>{preflight.error}</FieldError>}
                 {preflight.result && (
@@ -1531,11 +1549,11 @@ export default function CreateScan() {
                     fontSize: 12.5,
                   }}
                 >
-                  <option value={AUTO_WORKFLOW_ID}>Auto — create or reuse this target's workflow</option>
+                  <option value={AUTO_WORKFLOW_ID}>Auto — shared Web2 campaign</option>
                   {targetWorkflowChoices.map((workflow) => (
                     <option key={workflow.id} value={workflow.id}>
                       {workflow.name}
-                      {workflow.name === autoTargetWorkflowName ? ' · this target' : ''}
+                      {workflow.name === autoTargetWorkflowName ? ' · current' : ''}
                     </option>
                   ))}
                   {!targetWorkflowValue && (

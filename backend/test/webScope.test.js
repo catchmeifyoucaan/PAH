@@ -16,6 +16,7 @@ test('scope defaults to the operator entries marked attackable and denies everyt
   });
   assert.deepEqual(errors, []);
   assert.equal(policy.default_state, 'blocked');
+  assert.equal(policy.max_recon_pages, 250);
   assert.deepEqual(
     policy.hosts.map((host) => [host.value, host.state, host.source]),
     [
@@ -65,6 +66,7 @@ test('scope honors explicit triage, wildcards and protected URLs', () => {
   assert.equal(isProtectedUrl(policy, 'https://app.example.com/account/settings'), true);
   assert.equal(isProtectedUrl(policy, 'https://app.example.com/accounts'), false);
   assert.equal(policy.rate_limit_rps, 2);
+  assert.equal(policy.max_recon_pages, 250);
   assert.equal(policy.allow_destructive, false);
 });
 
@@ -74,12 +76,14 @@ test('scope rejects malformed values and permissive mode enables destructive met
     hosts: [{ value: 'not a host', state: 'attackable' }],
     protected_urls: ['javascript:alert(1)'],
     rate_limit_rps: 500,
+    max_recon_pages: 5.5,
     allow_private: 'yes',
   });
   assert.ok(bad.errors.some((error) => error.field === 'mode'));
   assert.ok(bad.errors.some((error) => error.field === 'hosts'));
   assert.ok(bad.errors.some((error) => error.field === 'protected_urls'));
   assert.ok(bad.errors.some((error) => error.field === 'rate_limit_rps'));
+  assert.ok(bad.errors.some((error) => error.field === 'max_recon_pages'));
   assert.ok(bad.errors.some((error) => error.field === 'allow_private'));
 
   const permissive = normalizeScopePolicy({ mode: 'permissive' });

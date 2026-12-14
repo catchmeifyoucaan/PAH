@@ -18,8 +18,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .assessment_execution import attach_verification, carry_verification, verify_assessment_rows
-from .assessment import bind_assessment_identity, resource_snapshot, snapshot_workflow, stage_skills
 from .artifact_cleanup import (
     ArtifactCleanupResult,
     cleanup_deleted_scan_evidence,
@@ -27,6 +25,8 @@ from .artifact_cleanup import (
     cleanup_orphaned_job_workspaces,
     cleanup_persisted_scan_caches,
 )
+from .assessment import bind_assessment_identity, resource_snapshot, snapshot_workflow, stage_skills
+from .assessment_execution import attach_verification, carry_verification, verify_assessment_rows
 from .auth_broker import AuthBrokerError, AuthBrokerServer, auth_origin, write_auth_broker_config
 from .claude_auth import ClaudeCredentialRateLimited
 from .codex_auth import preserve_codex_auth_metadata
@@ -3201,7 +3201,7 @@ class Worker:
         budget = default_budget({"concurrency": concurrency})
         try:
             configured_time_budget = stored.get("time_budget_seconds") or os.getenv(
-                "ENGINE_WEB_TIME_BUDGET_SECONDS", "0"
+                "ENGINE_WEB_TIME_BUDGET_SECONDS", "3600"
             )
             time_budget_seconds = max(0, int(configured_time_budget or 0))
         except (TypeError, ValueError):
@@ -4467,6 +4467,13 @@ class Worker:
         """Run one target-level agent turn; decisions replace route/class queue expansion."""
 
         scan_id = int(scan["id"])
+        request_budget = runtime_int(
+            "ENGINE_WEB_AGENT_REQUESTS_PER_TURN",
+            60,
+            data_dir=getattr(self.config, "data_dir", None),
+            minimum=1,
+            maximum=1000,
+        )
         state = campaign.get("agent_state") if isinstance(campaign.get("agent_state"), dict) else {}
         state = dict(state)
         state.setdefault("version", AGENT_SCHEMA_VERSION)
@@ -4650,6 +4657,7 @@ class Worker:
                 task_id=scan_id,
                 task_attempt=turn,
                 vulnerability_class="whole_target_lead_agent",
+                max_requests=request_budget,
             )
             task_env["KRITT_AUTH_SECRET_FILE"] = str(broker_path)
             task_env["KRITT_AUTH_BROKER_TOKEN"] = broker_token
@@ -4720,6 +4728,7 @@ class Worker:
                 identity_aliases=aliases_prompt,
                 concurrency=max(1, int(budget.get("concurrency") or 1)),
                 turn=turn,
+                request_budget=request_budget,
             )
             schema = lead_agent_schema()
             prompt = harness_prompt(prompt, multi_output=False, schema=schema)
@@ -5337,6 +5346,13 @@ class Worker:
                     scan_id=scan_id,
                     task_id=scan_id,
                     task_attempt=branch_attempt,
+                    max_requests=runtime_int(
+                        "ENGINE_WEB_BRANCH_REQUESTS_PER_TURN",
+                        30,
+                        data_dir=getattr(self.config, "data_dir", None),
+                        minimum=1,
+                        maximum=500,
+                    ),
                     vulnerability_class="whole_target_delegate",
                 )
                 branch_env.update(
@@ -5378,6 +5394,13 @@ class Worker:
                     identity_aliases=role_aliases,
                     concurrency=1,
                     turn=branch_attempt,
+                    request_budget=runtime_int(
+                        "ENGINE_WEB_BRANCH_REQUESTS_PER_TURN",
+                        30,
+                        data_dir=getattr(self.config, "data_dir", None),
+                        minimum=1,
+                        maximum=500,
+                    ),
                 )
                 branch_prompt += "\n\n## Delegated branch assignment\n"
                 branch_prompt += json.dumps(

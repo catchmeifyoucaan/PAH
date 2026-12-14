@@ -13,6 +13,7 @@ export const DEFAULT_SCOPE_POLICY = Object.freeze({
   hosts: [],
   protected_urls: [],
   rate_limit_rps: 5,
+  max_recon_pages: 250,
   allow_private: false,
   allow_destructive: false,
 });
@@ -120,6 +121,10 @@ export function normalizeScopePolicy(input, { entries = [], startUrls = [] } = {
   }
 
   const rateLimit = clampNumber(body.rate_limit_rps ?? body.rateLimitRps, 'rate_limit_rps', 0.1, 50, errors);
+  const reconPages = clampNumber(body.max_recon_pages ?? body.maxReconPages, 'max_recon_pages', 10, 5000, errors);
+  if (reconPages !== undefined && !Number.isInteger(reconPages)) {
+    errors.push({ field: 'max_recon_pages', message: 'max_recon_pages must be a whole number.' });
+  }
   const allowPrivate = booleanValue(body.allow_private ?? body.allowPrivate, 'allow_private', errors);
   const allowDestructive = booleanValue(
     body.allow_destructive ?? body.allowDestructive,
@@ -133,6 +138,7 @@ export function normalizeScopePolicy(input, { entries = [], startUrls = [] } = {
     hosts,
     protected_urls: protectedUrls,
     rate_limit_rps: rateLimit ?? DEFAULT_SCOPE_POLICY.rate_limit_rps,
+    max_recon_pages: reconPages !== undefined && Number.isInteger(reconPages) ? reconPages : DEFAULT_SCOPE_POLICY.max_recon_pages,
     allow_private: allowPrivate ?? DEFAULT_SCOPE_POLICY.allow_private,
     allow_destructive:
       (allowDestructive ?? DEFAULT_SCOPE_POLICY.allow_destructive) || mode === 'permissive',
@@ -180,6 +186,7 @@ export function scopeSummary(policy) {
     blocked: counts.blocked,
     protected_urls: Array.isArray(policy?.protected_urls) ? policy.protected_urls.length : 0,
     rate_limit_rps: policy?.rate_limit_rps ?? DEFAULT_SCOPE_POLICY.rate_limit_rps,
+    max_recon_pages: policy?.max_recon_pages ?? DEFAULT_SCOPE_POLICY.max_recon_pages,
     allow_private: policy?.allow_private ?? false,
     allow_destructive: policy?.allow_destructive ?? false,
   };

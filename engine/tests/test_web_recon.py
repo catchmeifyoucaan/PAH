@@ -526,7 +526,7 @@ def test_client_inventory_records_manifests_dynamic_assets_request_methods_and_s
     assert callback_assets == assets
 
 
-def test_fallback_crawl_keeps_following_deep_routes_and_emits_each_page(monkeypatch):
+def test_fallback_crawl_samples_repeated_routes_and_records_deferred_pages(monkeypatch):
     class Response:
         status = 200
         headers = {"Content-Type": "text/html; charset=utf-8"}
@@ -551,6 +551,7 @@ def test_fallback_crawl_keeps_following_deep_routes_and_emits_each_page(monkeypa
     monkeypatch.setattr("open_kritt_engine.recon.build_opener", lambda *_args: Opener())
     monkeypatch.setattr("open_kritt_engine.recon.time.sleep", lambda *_args: None)
     observations = []
+    diagnostics = []
     rows = _crawl_start_urls(
         start_urls=["https://app.example.test/"],
         hosts=["app.example.test"],
@@ -561,11 +562,14 @@ def test_fallback_crawl_keeps_following_deep_routes_and_emits_each_page(monkeypa
         },
         env={"HTTPS_PROXY": "http://scope-proxy:8080"},
         surface_callback=lambda stage, emitted: observations.append((stage, emitted)),
+        crawl_diagnostics=diagnostics,
         follow_discovered_pages=True,
     )
 
     urls = {row["url"] for row in rows}
-    assert {f"https://app.example.test/{index}" for index in range(1, 9)} <= urls
+    assert {f"https://app.example.test/{index}" for index in range(1, 4)} <= urls
+    assert "https://app.example.test/4" not in urls
+    assert any(item.get("kind") == "recon_deferred" and item.get("deferred_pages") == 1 for item in diagnostics)
     assert any(stage == "fallback_crawl" and emitted for stage, emitted in observations)
 
 

@@ -196,6 +196,13 @@ def main() -> int:
             if case["vuln_class"] == "access_control":
                 kwargs["auth_headers"] = {"X-Test-Role": "member"}
                 kwargs["secondary_auth_headers"] = {"X-Test-Role": "admin"}
+                kwargs["controlled_object"] = {
+                    "url": case["url"],
+                    "responseMarker": "fixture-owned-42",
+                    "propertyName": "id",
+                    "ownerLabel": "member",
+                    "attackerLabel": "admin",
+                }
             first = validate_finding(finding.copy(), {"vuln_class": case["vuln_class"]}, fixture["scope_policy"], **kwargs)
             second = validate_finding(finding.copy(), {"vuln_class": case["vuln_class"]}, fixture["scope_policy"], **kwargs)
             validator_results.append({
@@ -213,7 +220,7 @@ def main() -> int:
         thread.join(timeout=2)
 
     positives = [item for item in validator_results if item["id"].startswith("positive-")]
-    negatives = [item for item in validator_results if item["expected"] != "confirmed"]
+    negatives = [item for item in validator_results if not item["id"].startswith("positive-")]
     false_positives = [item for item in negatives if item["confirmed"]]
     report = {
         "benchmark": "Open·kritt synthetic authorized Web2 fixture v1",

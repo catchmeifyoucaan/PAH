@@ -384,9 +384,8 @@ def attackable_hosts(policy: dict[str, Any] | None) -> list[str]:
 
 
 def plan_tasks(surface: dict[str, Any], *, limit: int | None = None) -> list[dict[str, Any]]:
-    """Create one auditable task per route, vulnerability class, and identity."""
+    """Create focused tasks from route families, vulnerability classes, and identities."""
 
-    del limit  # Retained for source compatibility; route work is never truncated.
     scope_policy = surface.get("scope_policy") or {}
     if not scope_hosts(scope_policy):
         return []
@@ -492,7 +491,35 @@ def plan_tasks(surface: dict[str, Any], *, limit: int | None = None) -> list[dic
                 )
 
     tasks.sort(key=lambda item: (int(item["priority"]), item["vuln_class"] != "surface_discovery"), reverse=True)
-    return tasks
+    families: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for task in tasks:
+        data = task["input"]
+        family = (
+            task["target_id"],
+            task["vuln_class"],
+            task["auth_profile"],
+            data["method"],
+            data["route_template"],
+            tuple(sorted(data["params"])),
+            tuple(sorted(data["body_params"])),
+            data["content_type"],
+        )
+        representative = families.get(family)
+        if representative is None:
+            data["family_member_count"] = 1
+            data["family_deferred_count"] = 0
+            families[family] = task
+            continue
+        representative_data = representative["input"]
+        representative_data["family_member_count"] += 1
+        if len(representative_data["candidate_routes"]) < 3:
+            representative_data["candidate_routes"].extend(data["candidate_routes"])
+        else:
+            representative_data["family_deferred_count"] += 1
+    planned = list(families.values())
+    if limit is not None:
+        planned = planned[: max(0, int(limit))]
+    return planned
 
 
 def finding_key(vuln_class: str, finding: dict[str, Any]) -> str:
@@ -1005,6 +1032,13 @@ def solver_prompt(task: dict[str, Any], policy: dict[str, Any] | None, task_id: 
         for route in routes
         if isinstance(route, dict)
     ]
+    family_note = (
+        f"This task represents {data.get('family_member_count')} equivalent observed routes; "
+        f"{data.get('family_deferred_count')} were deferred after sampling. "
+        "Do not claim those deferred URLs were tested."
+        if int(data.get("family_member_count") or 0) > 1
+        else ""
+    )
     discovery_only = task.get("vuln_class") == "surface_discovery"
     deepening = data.get("autonomous_deepening") if isinstance(data.get("autonomous_deepening"), dict) else None
     deepening_lines = []
@@ -1022,6 +1056,7 @@ def solver_prompt(task: dict[str, Any], policy: dict[str, Any] | None, task_id: 
             scope_lines(policy),
             "",
             "## Objective",
+            family_note,
             f"Task {task_id}: test for **{task['vuln_class']}**.",
             f"- URL: {data.get('url')}",
             *(["- Candidate route:", *route_lines] if route_lines else []),

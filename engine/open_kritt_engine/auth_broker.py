@@ -13,7 +13,6 @@ import http.client
 import json
 import os
 import re
-import re
 import tempfile
 import threading
 import time
@@ -121,6 +120,7 @@ def write_auth_broker_config(
     task_id: int | None = None,
     task_attempt: int | None = None,
     vulnerability_class: str | None = None,
+    max_requests: int | None = None,
 ) -> None:
     """Write one short-lived broker config outside the solver's workspace."""
 
@@ -159,6 +159,10 @@ def write_auth_broker_config(
         payload_data["task_attempt"] = int(task_attempt)
     if vulnerability_class:
         payload_data["vulnerability_class"] = str(vulnerability_class)[:96]
+    if max_requests is not None:
+        if not isinstance(max_requests, int) or isinstance(max_requests, bool) or max_requests < 1:
+            raise AuthBrokerError("The request budget must be a positive whole number.")
+        payload_data["max_requests"] = max_requests
     if required_profile is not None:
         payload_data["required_profile"] = required_profile
     payload = json.dumps(payload_data, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -266,9 +270,7 @@ def _redact_json(value: Any) -> Any:
         entries = source.items() if isinstance(source, dict) else enumerate(source)
         for raw_key, item in entries:
             key = str(raw_key) if isinstance(source, dict) else raw_key
-            if isinstance(source, dict) and any(
-                part in key.lower().replace("-", "_") for part in _SENSITIVE_KEY_PARTS
-            ):
+            if isinstance(source, dict) and any(part in key.lower().replace("-", "_") for part in _SENSITIVE_KEY_PARTS):
                 destination[key] = "[redacted]"
             elif isinstance(item, dict):
                 child: dict[str, Any] = {}
@@ -567,7 +569,8 @@ class _BrokerHandler(BaseHTTPRequestHandler):
             result = self._dispatch(payload)
             self._respond(200, result)
         except AuthBrokerError as exc:
-            self._respond(403, {"error": str(exc)})
+            status = 429 if str(exc) == "The agent request budget is exhausted for this turn." else 403
+            self._respond(status, {"error": str(exc)})
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
             self._respond(400, {"error": "request JSON is invalid"})
 
@@ -658,6 +661,22 @@ class _BrokerHandler(BaseHTTPRequestHandler):
             raise AuthBrokerError("The request body exceeds the broker limit.")
         headers["X-Kritt-Testing"] = "open-kritt"
 
+        max_requests = self.config.get("max_requests")
+        if max_requests is not None:
+            with self.budget_lock:
+                if type(self).request_count >= max_requests:
+                    self._log(
+                        method=method,
+                        url=url,
+                        host=host,
+                        status=429,
+                        allowed=False,
+                        reason="agent request budget reached",
+                        details=request_details,
+                    )
+                    raise AuthBrokerError("The agent request budget is exhausted for this turn.")
+                type(self).request_count += 1
+
         try:
             result = _fetch_through_scope_proxy(
                 url=url,
@@ -722,6 +741,8 @@ class AuthBrokerServer:
                 "proxy_url": f"http://127.0.0.1:{int(proxy_port)}",
                 "log_path": Path(log_path) if log_path else None,
                 "log_lock": threading.Lock(),
+                "budget_lock": threading.Lock(),
+                "request_count": 0,
             },
         )
         self.server = ThreadingHTTPServer((bind_host, port), handler)
