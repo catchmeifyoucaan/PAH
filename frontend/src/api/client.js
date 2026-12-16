@@ -130,6 +130,7 @@ export const api = {
   scanTasks: (id) => request(`/scans/${id}/tasks`),
   scanEvidence: (id) => request(`/scans/${id}/evidence`),
   updateScanScope: (id, body) => request(`/scans/${id}/scope`, { method: 'PATCH', body }),
+  updateScanBudget: (id, body) => request(`/scans/${id}/budget`, { method: 'PATCH', body }),
   updateScanAuthProfiles: (id, body) => request(`/scans/${id}/auth-profiles`, { method: 'PUT', body }),
   preflightTarget: (body) => request('/targets/preflight', { method: 'POST', body }),
   scanReviewExportUrl: (id) => `${BASE}/api/scans/${encodeURIComponent(id)}/review-export`,

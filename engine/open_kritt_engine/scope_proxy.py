@@ -40,6 +40,7 @@ from .web_scope import (
     scope_hosts,
     scope_state,
 )
+from .request_budget import RequestBudgetLedger
 
 TESTING_HEADER = "X-Kritt-Testing"
 TESTING_HEADER_VALUE = "open-kritt"
@@ -59,21 +60,47 @@ HOP_BY_HOP = frozenset(
 
 
 class ScopeLimiter:
-    """Per-host pacing without a campaign-wide request ceiling."""
+    """Enforce host and scan-wide pacing plus an optional total ceiling."""
 
-    def __init__(self, *, max_requests: int | None = None, rate_limit_rps: float = 5.0):
-        # max_requests remains accepted for compatibility with stored policies,
-        # but it is telemetry/config history and never cuts off an assessment.
-        del max_requests
+    def __init__(
+        self,
+        *,
+        max_requests: int | None = None,
+        rate_limit_rps: float = 5.0,
+        ledger_path: str | Path | None = None,
+    ):
+        self.max_requests = max_requests
         self.rate_limit_rps = max(0.1, float(rate_limit_rps))
         self.total = 0
+        self.exhausted = False
+        self.ledger = RequestBudgetLedger(ledger_path) if ledger_path else None
         self._buckets: dict[str, tuple[float, float]] = {}
         self._condition = threading.Condition()
 
-    def check(self, host: str) -> str | None:
+    def check(self, host: str, *, request_guard: Callable[[], bool] | None = None) -> str | None:
+        if self.ledger is not None:
+            allowed, total, reason = self.ledger.reserve(
+                host,
+                rate_limit_rps=self.rate_limit_rps,
+                max_requests=self.max_requests,
+                cancel_check=request_guard,
+            )
+            self.total = total
+            self.exhausted = not allowed and reason == "scan request budget reached"
+            return reason
+
         capacity = max(2.0, self.rate_limit_rps)
         with self._condition:
             while True:
+                if request_guard is not None:
+                    try:
+                        if not request_guard():
+                            return "request cancelled"
+                    except Exception:
+                        return "request cancelled"
+                if self.max_requests is not None and self.total >= self.max_requests:
+                    self.exhausted = True
+                    return "scan request budget reached"
                 now = time.monotonic()
                 tokens, updated = self._buckets.get(host, (capacity, now))
                 tokens = min(capacity, tokens + (now - updated) * self.rate_limit_rps)
@@ -82,7 +109,7 @@ class ScopeLimiter:
                     self.total += 1
                     return None
                 self._buckets[host] = (tokens, now)
-                self._condition.wait(timeout=(1 - tokens) / self.rate_limit_rps)
+                self._condition.wait(timeout=min(0.1, (1 - tokens) / self.rate_limit_rps))
 
 
 class ScopeLog:
@@ -210,7 +237,7 @@ class ScopeProxyHandler(BaseHTTPRequestHandler):
         # Model-provider and other control-plane calls are not target traffic;
         # they must not consume a scan's target request/rate budget.
         if not is_control_plane_host(decision.host):
-            limit = self.limiter.check(decision.host)
+            limit = self.limiter.check(decision.host, request_guard=self._request_allowed)
             if limit:
                 return ScopeDecision(False, decision.state, limit, decision.host), ""
         return decision, addresses[0] if addresses else ""
@@ -230,7 +257,12 @@ class ScopeProxyHandler(BaseHTTPRequestHandler):
         target = f"{host}:{port}"
         decision, address = self._check("CONNECT", target, host, port)
         if not decision.allowed:
-            self._deny(decision, method="CONNECT", target=target)
+            self._deny(
+                decision,
+                method="CONNECT",
+                target=target,
+                status=429 if decision.reason == "scan request budget reached" else 403,
+            )
             return
         try:
             upstream = socket.create_connection((address or host, port), timeout=30)
@@ -305,7 +337,12 @@ class ScopeProxyHandler(BaseHTTPRequestHandler):
             return
         decision, _address = self._check(method, target, host, port, url=target)
         if not decision.allowed:
-            self._deny(decision, method=method, target=target)
+            self._deny(
+                decision,
+                method=method,
+                target=target,
+                status=429 if decision.reason == "scan request budget reached" else 403,
+            )
             return
 
         body = b""
@@ -387,12 +424,20 @@ class ScopeProxyServer:
         bind_host: str = "0.0.0.0",
         port: int = 0,
         request_guard: Callable[[], bool] | None = None,
+        request_ledger_path: str | Path | None = None,
     ) -> None:
         self.policy = policy if isinstance(policy, dict) else {}
         self.log = ScopeLog(log_path)
+        max_requests = self.policy.get("max_total_requests")
+        if not isinstance(max_requests, int) or isinstance(max_requests, bool) or max_requests < 1:
+            max_requests = None
         self.limiter = ScopeLimiter(
+            max_requests=max_requests,
             rate_limit_rps=float(self.policy.get("rate_limit_rps") or 5),
+            ledger_path=request_ledger_path or self.policy.get("request_ledger_path"),
         )
+        if self.limiter.ledger is not None:
+            self.policy["request_ledger_path"] = "/scope/budget/request-budget.sqlite"
         handler = type(
             "ConfiguredScopeProxyHandler",
             (ScopeProxyHandler,),
@@ -484,6 +529,7 @@ def main(argv: list[str] | None = None) -> int:
         bind_host=args.bind,
         port=args.port,
         request_guard=request_guard if guard_path is not None else None,
+        request_ledger_path=policy.get("request_ledger_path"),
     )
     if args.port_file:
         Path(args.port_file).write_text(str(server.port), encoding="utf-8")

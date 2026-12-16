@@ -18,6 +18,8 @@ import http.client
 import json
 import os
 import re
+import secrets
+import sqlite3
 import shutil
 import signal
 import subprocess
@@ -38,6 +40,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 import ijson
 
 from .model_failover import CyberSafetyBlocked
+from .request_budget import RequestBudgetLedger
 from .web_browser import AUTH_URL_RE, discover_in_browser
 from .web_discovery import fingerprint_page, merge_profiles
 from .web_scope import (
@@ -53,7 +56,12 @@ from .web_scope import (
 from .web_validators import redact_sensitive_text
 
 RECON_TIMEOUT_SECONDS = 1_800
-RECON_DISCOVERY_VERSION = 9
+RECON_DISCOVERY_VERSION = 11
+SUBDOMAIN_WORDLIST_MAX_BYTES = 1 * 1024 * 1024
+SUBDOMAIN_WORDLIST_MAX_LABELS = 25_000
+SUBDOMAIN_CANDIDATE_DEFAULT_LIMIT = 96
+SUBDOMAIN_CANDIDATE_MAX_LIMIT = 2_000
+DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 CRAWL_TIMEOUT_SECONDS = 12
 CRAWL_READ_CHUNK_BYTES = 64 * 1024
 CRAWL_FINGERPRINT_SAMPLE_BYTES = 1_000_000
@@ -347,7 +355,17 @@ def recon_plan(
     if hosts or roots:
         add(
             "dnsx",
-            ["dnsx", "-l", targets_file, "-silent", "-json", "-o", "recon/dns.jsonl"],
+            [
+                "dnsx",
+                "-l",
+                targets_file,
+                "-silent",
+                "-json",
+                "-rl",
+                str(max(1, min(50, int(policy.get("rate_limit_rps") or 5)))),
+                "-o",
+                "recon/dns.jsonl",
+            ],
             "recon/dns.jsonl",
         )
         add(
@@ -361,6 +379,7 @@ def recon_plan(
                 "-no-color",
                 "-title",
                 "-tech-detect",
+                "-tls-probe",
                 "-status-code",
                 "-o",
                 "recon/http.jsonl",
@@ -413,6 +432,37 @@ def parse_httpx_jsonl(lines: Iterable[str]) -> list[dict[str, Any]]:
         url = str(item.get("url") or "").strip()
         if not url:
             continue
+        tls = item.get("tls") if isinstance(item.get("tls"), dict) else {}
+        certificate = tls.get("certificate") if isinstance(tls.get("certificate"), dict) else tls
+        fingerprint_hash = certificate.get("fingerprint_hash") if isinstance(certificate, dict) else None
+        if not isinstance(fingerprint_hash, dict):
+            fingerprint_hash = tls.get("fingerprint_hash") if isinstance(tls.get("fingerprint_hash"), dict) else {}
+        tls_fingerprint = str(fingerprint_hash.get("sha256") or "").strip().lower()
+        if not re.fullmatch(r"[a-f0-9]{64}", tls_fingerprint):
+            tls_fingerprint = ""
+        raw_names: list[Any] = []
+        if isinstance(certificate, dict):
+            for key in ("dns_names", "subject_an", "subject_alt_names", "san", "names"):
+                value = certificate.get(key)
+                if isinstance(value, list):
+                    raw_names.extend(value[:100])
+                elif value:
+                    raw_names.extend(str(value).split(","))
+        certificate_names = []
+        for raw_name in raw_names:
+            value = str(raw_name or "").strip()
+            if value.lower().startswith("dns:"):
+                value = value[4:].strip()
+            value = value.lower().rstrip(".")
+            host = value[2:] if value.startswith("*.") else value
+            labels = host.split(".") if host else []
+            if (
+                labels
+                and len(host) <= 253
+                and all(DNS_LABEL_RE.fullmatch(label) for label in labels)
+                and value not in certificate_names
+            ):
+                certificate_names.append(value[:253])
         rows.append(
             {
                 "url": url,
@@ -421,6 +471,8 @@ def parse_httpx_jsonl(lines: Iterable[str]) -> list[dict[str, Any]]:
                 "title": item.get("title"),
                 "tech": item.get("tech") or [],
                 "content_type": item.get("content_type"),
+                "tls_fingerprint": tls_fingerprint,
+                "certificate_names": certificate_names[:100],
             }
         )
     return rows
@@ -485,6 +537,312 @@ def parse_subfinder_lines(lines: Iterable[str]) -> list[str]:
         if value and "*" not in value and "/" not in value and value not in hosts:
             hosts.append(value)
     return hosts
+
+
+def _subdomain_candidate_limit(env: dict[str, str] | None) -> int:
+    values = env or {}
+    raw = values.get("ENGINE_WEB_MAX_SUBDOMAIN_CANDIDATES") or os.getenv("ENGINE_WEB_MAX_SUBDOMAIN_CANDIDATES")
+    try:
+        configured = int(raw) if raw else SUBDOMAIN_CANDIDATE_DEFAULT_LIMIT
+    except (TypeError, ValueError):
+        configured = SUBDOMAIN_CANDIDATE_DEFAULT_LIMIT
+    return max(1, min(SUBDOMAIN_CANDIDATE_MAX_LIMIT, configured))
+
+
+def _load_subdomain_wordlist(
+    data_dir: str | Path | None,
+    env: dict[str, str] | None,
+) -> tuple[list[str], dict[str, Any]]:
+    """Load a bounded local DNS-label list; never fetch a wordlist at scan time."""
+
+    values = env or {}
+    configured = str(
+        values.get("ENGINE_WEB_SUBDOMAIN_WORDLIST") or os.getenv("ENGINE_WEB_SUBDOMAIN_WORDLIST") or ""
+    ).strip()
+    data_root = Path(data_dir or values.get("ENGINE_DATA_DIR") or os.getenv("ENGINE_DATA_DIR", "/data"))
+    if configured:
+        path = Path(configured).expanduser()
+        if not path.is_absolute():
+            path = data_root / path
+        source = "operator_configured"
+    else:
+        path = data_root / "web-subdomain-labels.txt"
+        source = "data_directory_default"
+
+    metadata: dict[str, Any] = {
+        "state": "not_configured",
+        "source": source,
+        "valid_labels": 0,
+        "invalid_lines": 0,
+        "truncated": False,
+        "max_file_bytes": SUBDOMAIN_WORDLIST_MAX_BYTES,
+        "max_labels": SUBDOMAIN_WORDLIST_MAX_LABELS,
+    }
+    try:
+        if not path.is_file():
+            metadata["state"] = "not_found"
+            return [], metadata
+        with path.open("rb") as handle:
+            content = handle.read(SUBDOMAIN_WORDLIST_MAX_BYTES + 1)
+    except OSError:
+        metadata["state"] = "unavailable"
+        return [], metadata
+    if len(content) > SUBDOMAIN_WORDLIST_MAX_BYTES:
+        metadata["state"] = "too_large"
+        return [], metadata
+
+    labels: list[str] = []
+    seen: set[str] = set()
+    lines = content.decode("utf-8", errors="replace").splitlines()
+    for line in lines:
+        candidate = line.split("#", 1)[0].strip().lower().rstrip(".")
+        if not candidate:
+            continue
+        if not DNS_LABEL_RE.fullmatch(candidate):
+            metadata["invalid_lines"] += 1
+            continue
+        if candidate in seen:
+            continue
+        if len(labels) >= SUBDOMAIN_WORDLIST_MAX_LABELS:
+            metadata["truncated"] = True
+            break
+        seen.add(candidate)
+        labels.append(candidate)
+    metadata["state"] = "loaded" if labels else "empty"
+    metadata["valid_labels"] = len(labels)
+    return labels, metadata
+
+
+def generate_subdomain_candidates(
+    wildcard_roots: Sequence[str],
+    known_hosts: Sequence[str],
+    *,
+    limit: int = SUBDOMAIN_CANDIDATE_DEFAULT_LIMIT,
+    extra_labels: Sequence[str] = (),
+) -> list[dict[str, Any]]:
+    """Generate a bounded and fairly distributed candidate set beneath allowed roots.
+
+    The explicit root from scope is authoritative; this avoids guessing a
+    registrable domain with a brittle dot-counting rule. Observed labels and an
+    optional local wordlist seed first-, second-, and third-level candidates.
+    """
+
+    common = (
+        "api", "app", "auth", "admin", "account", "accounts", "cdn", "console", "dev", "docs",
+        "files", "graphql", "internal", "login", "mobile", "portal", "preview", "qa", "stage",
+        "staging", "static", "test", "upload", "www",
+    )
+    candidate_limit = max(1, min(SUBDOMAIN_CANDIDATE_MAX_LIMIT, int(limit)))
+    known = {host for raw_host in known_hosts if (host := normalize_host(raw_host))}
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set(known)
+    roots: list[str] = []
+    for raw_root in wildcard_roots:
+        root = normalize_host(raw_root).removeprefix("*.")
+        if (
+            root
+            and len(root) <= 253
+            and all(DNS_LABEL_RE.fullmatch(label) for label in root.split("."))
+            and root not in roots
+        ):
+            roots.append(root)
+    if not roots:
+        return []
+
+    base_quota, extra_quota = divmod(candidate_limit, len(roots))
+    for root_index, root in enumerate(roots):
+        root_limit = base_quota + (1 if root_index < extra_quota else 0)
+        if root_limit <= 0:
+            continue
+        root_rows: list[dict[str, Any]] = []
+        observed_prefixes: list[tuple[str, ...]] = []
+        observed_labels: list[str] = []
+        suffix = f".{root}"
+        for raw_host in known_hosts:
+            host = normalize_host(raw_host)
+            if not host.endswith(suffix):
+                continue
+            prefix = host[: -len(suffix)]
+            labels = tuple(label for label in prefix.split(".") if label)
+            if not 1 <= len(labels) <= 3:
+                continue
+            if labels not in observed_prefixes:
+                observed_prefixes.append(labels)
+            for label in labels:
+                if label not in observed_labels and DNS_LABEL_RE.fullmatch(label):
+                    observed_labels.append(label)
+
+        wordlist_labels = []
+        for raw_label in extra_labels:
+            label = str(raw_label).strip().lower().rstrip(".")
+            if DNS_LABEL_RE.fullmatch(label) and label not in wordlist_labels:
+                wordlist_labels.append(label)
+        labels = list(dict.fromkeys([*observed_labels, *wordlist_labels, *common]))
+
+        def add(candidate_labels: Sequence[str], source: str) -> None:
+            if len(root_rows) >= root_limit:
+                return
+            clean = [str(label).lower() for label in candidate_labels]
+            if not clean or any(not DNS_LABEL_RE.fullmatch(label) for label in clean):
+                return
+            host = ".".join([*clean, root])
+            if (
+                len(host) > 253
+                or host in seen
+                or not decide({"hosts": [{"value": f"*.{root}", "state": "attackable"}]}, host=host).allowed
+            ):
+                return
+            seen.add(host)
+            root_rows.append({"host": host, "root": root, "depth": len(clean), "source": source})
+
+        first_level_limit = min(root_limit, max(1, root_limit // 3))
+        for label in labels:
+            source = (
+                "observed_label"
+                if label in observed_labels
+                else "operator_wordlist"
+                if label in wordlist_labels
+                else "service_label"
+            )
+            add([label], source)
+            if len(root_rows) >= first_level_limit:
+                break
+
+        first_level_count = len(root_rows)
+        pair_limit = min(root_limit - first_level_count, max(0, root_limit // 2))
+        pair_count = 0
+        observed_for_pairs = observed_labels[:24]
+        pair_labels = [label for label in labels if label not in observed_for_pairs]
+        if observed_for_pairs:
+            for observed in observed_for_pairs:
+                for service in pair_labels:
+                    pair_source = "operator_wordlist_pair" if service in wordlist_labels else "observed_service_pair"
+                    add([service, observed], pair_source)
+                    add([observed, service], pair_source)
+                    pair_count = len(root_rows) - first_level_count
+                    if pair_count >= pair_limit or len(root_rows) >= root_limit:
+                        break
+                if pair_count >= pair_limit or len(root_rows) >= root_limit:
+                    break
+        else:
+            for first in labels[:128]:
+                for second in labels[:128]:
+                    if first == second:
+                        continue
+                    pair_source = (
+                        "operator_wordlist_pair"
+                        if first in wordlist_labels or second in wordlist_labels
+                        else "service_pair"
+                    )
+                    add([first, second], pair_source)
+                    pair_count = len(root_rows) - first_level_count
+                    if pair_count >= pair_limit or len(root_rows) >= root_limit:
+                        break
+                if pair_count >= pair_limit or len(root_rows) >= root_limit:
+                    break
+
+        prefixes_for_third_level = observed_prefixes[:32]
+        if not prefixes_for_third_level:
+            # Without observed labels, still include a small, bounded sample
+            # of three-label names beneath an explicitly authorized wildcard.
+            for first in labels[:64]:
+                for second in labels[:64]:
+                    if first == second:
+                        continue
+                    for third in labels[:64]:
+                        if third in {first, second}:
+                            continue
+                        source = (
+                            "operator_wordlist_third_level"
+                            if any(label in wordlist_labels for label in (first, second, third))
+                            else "service_third_level"
+                        )
+                        add([first, second, third], source)
+                        if len(root_rows) >= root_limit:
+                            break
+                    if len(root_rows) >= root_limit:
+                        break
+                if len(root_rows) >= root_limit:
+                    break
+        for prefix in prefixes_for_third_level:
+            if len(prefix) == 2:
+                for service in labels:
+                    source = "operator_wordlist_third_level" if service in wordlist_labels else "observed_third_level"
+                    add([service, *prefix], source)
+                    if len(root_rows) >= root_limit:
+                        break
+            elif len(prefix) == 1:
+                for first in labels[:128]:
+                    for second in labels[:128]:
+                        if first == second:
+                            continue
+                        source = (
+                            "operator_wordlist_third_level"
+                            if first in wordlist_labels or second in wordlist_labels
+                            else "observed_third_level"
+                        )
+                        add([first, second, *prefix], source)
+                        if len(root_rows) >= root_limit:
+                            break
+                    if len(root_rows) >= root_limit:
+                        break
+            if len(root_rows) >= root_limit:
+                break
+
+        if len(root_rows) < root_limit:
+            for label in labels[first_level_limit:]:
+                source = "operator_wordlist" if label in wordlist_labels else "service_label"
+                add([label], source)
+                if len(root_rows) >= root_limit:
+                    break
+        rows.extend(root_rows)
+    return rows[:candidate_limit]
+
+
+def parse_dnsx_jsonl(lines: Iterable[str]) -> dict[str, dict[str, list[str]]]:
+    """Extract bounded A/AAAA/CNAME evidence from dnsx JSON output."""
+
+    results: dict[str, dict[str, list[str]]] = {}
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        host = normalize_host(item.get("host") or item.get("input") or item.get("name") or item.get("domain"))
+        if not host:
+            continue
+        row: dict[str, list[str]] = {}
+        for key in ("a", "aaaa", "cname"):
+            raw = item.get(key)
+            values = raw if isinstance(raw, list) else [raw] if raw else []
+            row[key] = list(dict.fromkeys(str(value).strip().lower()[:255] for value in values if str(value).strip()))[:16]
+        if any(row.values()):
+            results[host] = row
+    return results
+
+
+def _dns_fingerprint(row: dict[str, list[str]] | None) -> tuple[str, ...]:
+    if not isinstance(row, dict):
+        return ()
+    return tuple(f"{key}:{value}" for key in ("a", "aaaa", "cname") for value in sorted(row.get(key) or []))
+
+
+def _http_fingerprint(row: dict[str, Any], host: str) -> tuple[Any, ...] | None:
+    status = row.get("status")
+    scheme = str(urlsplit(str(row.get("url") or "")).scheme or "").lower()
+    title = re.sub(re.escape(host), "[host]", str(row.get("title") or "").strip().lower())
+    tech = tuple(sorted(str(value).strip().lower() for value in row.get("tech") or [] if str(value).strip()))
+    content_type = str(row.get("content_type") or "").split(";", 1)[0].strip().lower()
+    tls_fingerprint = str(row.get("tls_fingerprint") or "").strip().lower()
+    if not status and not title and not tech and not content_type and not tls_fingerprint:
+        return None
+    try:
+        status = int(status) if status is not None else None
+    except (TypeError, ValueError):
+        status = None
+    return scheme, status, title, tech, content_type, tls_fingerprint
 
 
 def endpoints_from_urls(urls: Iterable[dict[str, Any]], *, source: str = "recon") -> list[dict[str, Any]]:
@@ -1402,7 +1760,14 @@ def _crawl_start_urls(
         for form in parser.forms:
             method = form.get("method") if form.get("method") in {"GET", "POST"} else "GET"
             action = urldefrag(urljoin(url, str(form.get("url") or url)))[0]
-            add_endpoint(action, method, source="form", params=form.get("params"))
+            fields = [str(name) for name in form.get("params") or [] if str(name).strip()]
+            add_endpoint(
+                action,
+                method,
+                source="form",
+                params=fields if method == "GET" else None,
+                body_params=fields if method == "POST" else None,
+            )
         if follow_discovered_pages or fetch_script_assets:
             for raw_script in parser.scripts:
                 enqueue_asset(raw_script, "script", parent_url=url)
@@ -1565,6 +1930,7 @@ def run_recon(
     phase_callback: Callable[[str, dict[str, Any]], None] | None = None,
     surface_callback: Callable[[str, list[dict[str, Any]], list[dict[str, Any]]], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    target_headers_by_host: dict[str, dict[str, str]] | None = None,
 ) -> ReconResult:
     """Run the plan inside a prepared target workspace and parse the output."""
 
@@ -1581,6 +1947,8 @@ def run_recon(
     spec = spec if isinstance(spec, dict) else {}
     hosts = scope_targets(scan, effective_policy)
     wildcard_roots = wildcard_scope_roots(effective_policy)
+    subdomain_candidate_limit = _subdomain_candidate_limit(env)
+    subdomain_wordlist, subdomain_wordlist_metadata = _load_subdomain_wordlist(data_dir, env)
     start_urls = [str(url) for url in spec.get("start_urls") or [] if str(url).strip()]
     result = ReconResult()
     emitted_target_observations: set[tuple[str, str, str]] = set()
@@ -1722,6 +2090,9 @@ def run_recon(
         "roots.txt",
         "urls.txt",
         "subdomains.txt",
+        "subdomain-candidates.txt",
+        "wildcard-controls.txt",
+        "subdomain-candidate-results.jsonl",
         "dns.jsonl",
         "http.jsonl",
         "crawl.jsonl",
@@ -1738,6 +2109,15 @@ def run_recon(
     emit_surface("target_intake", partial_route_rows)
     historical_rows: list[dict[str, Any]] = []
     historical_keys: set[str] = set()
+    subdomain_candidates: list[dict[str, Any]] = []
+    candidate_hosts_for_http: list[str] = []
+    candidate_hosts_dns_reserved: list[str] = []
+    wildcard_control_hosts: list[str] = []
+    candidate_budget_result: dict[str, Any] = {"state": "not_started"}
+    candidate_dns: dict[str, dict[str, list[str]]] = {}
+    candidate_http_rows: list[dict[str, Any]] = []
+    candidate_hosts_promoted: set[str] = set()
+    candidate_inventory_path = recon_dir / "subdomain-candidate-results.jsonl"
     historical_file = recon_dir / "historical_urls.jsonl"
     (recon_dir / "hosts.txt").write_text("\n".join(active_hosts) + ("\n" if active_hosts else ""), encoding="utf-8")
     (recon_dir / "roots.txt").write_text("\n".join(wildcard_roots) + ("\n" if wildcard_roots else ""), encoding="utf-8")
@@ -1877,11 +2257,127 @@ def run_recon(
         gau_output_path: Path | None = None
         step_argv = list(step.argv)
         if step.name in {"dnsx", "httpx", "naabu"}:
-            (recon_dir / "hosts.txt").write_text(
-                "\n".join(active_hosts) + ("\n" if active_hosts else ""), encoding="utf-8"
-            )
-            if not active_hosts:
-                tool_outcomes[step.name] = {"state": "skipped", "reason": "no discovered in-scope hosts"}
+            if step.name == "dnsx" and wildcard_roots and candidate_budget_result.get("state") == "not_started":
+                candidate_budget_result = {"state": "pending", "generated": 0, "dns_reserved": 0}
+                subdomain_candidates = generate_subdomain_candidates(
+                    wildcard_roots,
+                    active_hosts,
+                    limit=subdomain_candidate_limit,
+                    extra_labels=subdomain_wordlist,
+                )
+                candidate_budget_result["generated"] = len(subdomain_candidates)
+                candidate_budget_result["wordlist_labels"] = len(subdomain_wordlist)
+                if not data_dir or scan_id is None:
+                    candidate_budget_result.update({"state": "blocked", "reason": "shared request ledger is unavailable"})
+                    for row in subdomain_candidates:
+                        row["state"] = "not_checked_budget"
+                        row["reason"] = "Shared request ledger was unavailable; candidate requests were not sent."
+                else:
+                    max_requests = effective_policy.get("max_total_requests")
+                    max_requests = max_requests if isinstance(max_requests, int) and not isinstance(max_requests, bool) else None
+                    reserved: list[str] = []
+                    control_reserved: list[str] = []
+                    try:
+                        ledger = RequestBudgetLedger(
+                            Path(data_dir) / "request-budget-ledgers" / str(int(scan_id)) / "request-budget.sqlite"
+                        )
+                        remaining = ledger.snapshot(max_requests).get("remaining")
+                        all_candidate_roots = list(dict.fromkeys(row["root"] for row in subdomain_candidates))
+                        roots_for_controls = all_candidate_roots[:4]
+                        if remaining is not None:
+                            roots_for_controls = roots_for_controls[: max(0, min(4, (remaining - 5) // 4))]
+                        budget_candidates = [
+                            row for row in subdomain_candidates if row["root"] in set(roots_for_controls)
+                        ]
+                        wildcard_control_hosts = [
+                            f"pah-control-{secrets.token_hex(6)}.{root}"
+                            for root in roots_for_controls
+                            for _ in range(3)
+                        ]
+                        reserve_dns: list[tuple[str, str]] = [(host, "wildcard_control") for host in wildcard_control_hosts]
+                        candidate_allowance = len(budget_candidates)
+                        if remaining is not None:
+                            reserve_control_count = len(wildcard_control_hosts)
+                            leave_for_http = max(5, int(remaining * 0.2))
+                            candidate_allowance = max(0, min(candidate_allowance, remaining - reserve_control_count - leave_for_http))
+                        reserve_dns.extend(
+                            (str(row["host"]), "candidate") for row in budget_candidates[:candidate_allowance]
+                        )
+                        reserved: list[str] = []
+                        control_reserved: list[str] = []
+                        for host, kind in reserve_dns:
+                            ensure_active()
+                            allowed, _total, reason = ledger.reserve(
+                                host,
+                                rate_limit_rps=float(effective_policy.get("rate_limit_rps") or 5),
+                                max_requests=max_requests,
+                                cancel_check=cancel_check,
+                            )
+                            if not allowed:
+                                candidate_budget_result.update({"state": "partial", "reason": reason or "request budget reached"})
+                                break
+                            if kind == "wildcard_control":
+                                control_reserved.append(host)
+                            else:
+                                reserved.append(host)
+                        candidate_hosts_for_http = reserved
+                        candidate_hosts_dns_reserved = list(reserved)
+                        wildcard_control_hosts = control_reserved
+                        candidate_budget_result.update(
+                            {
+                                "state": "reserved" if len(reserved) == candidate_allowance else "partial",
+                                "dns_reserved": len(reserved) + len(control_reserved),
+                                "wildcard_controls_reserved": len(control_reserved),
+                                "candidate_names_reserved": len(reserved),
+                            }
+                        )
+                        if not subdomain_candidates:
+                            candidate_budget_result.update(
+                                {
+                                    "state": "no_candidates",
+                                    "reason": "No bounded names were available for the selected wildcard roots.",
+                                }
+                            )
+                        elif not reserved:
+                            candidate_budget_result.update(
+                                {
+                                    "state": "budget_blocked",
+                                    "reason": "The remaining request budget could not reserve a candidate plus wildcard controls.",
+                                }
+                            )
+                        reserved_set = set(reserved)
+                        for row in subdomain_candidates:
+                            if row["host"] not in reserved_set:
+                                row["state"] = "not_checked_budget"
+                                row["reason"] = "Candidate was retained for review but could not be reserved under the current scan budget."
+                    except (OSError, ValueError, sqlite3.Error) as exc:
+                        candidate_budget_result.update({"state": "blocked", "reason": f"shared DNS budget unavailable: {type(exc).__name__}"})
+                        candidate_hosts_for_http = []
+                        candidate_hosts_dns_reserved = []
+                        wildcard_control_hosts = []
+                        for row in subdomain_candidates:
+                            row["state"] = "not_checked_budget"
+                            row["reason"] = "Shared request ledger was unavailable; candidate requests were not sent."
+            input_hosts = list(active_hosts)
+            if step.name == "dnsx":
+                input_hosts.extend(candidate_hosts_dns_reserved)
+                input_hosts.extend(wildcard_control_hosts)
+                (recon_dir / "subdomain-candidates.txt").write_text(
+                    "\n".join(row["host"] for row in subdomain_candidates)
+                    + ("\n" if subdomain_candidates else ""),
+                    encoding="utf-8",
+                )
+                (recon_dir / "wildcard-controls.txt").write_text(
+                    "\n".join(wildcard_control_hosts) + ("\n" if wildcard_control_hosts else ""),
+                    encoding="utf-8",
+                )
+            elif step.name == "httpx":
+                input_hosts.extend(candidate_hosts_for_http)
+                input_hosts.extend(wildcard_control_hosts)
+            input_hosts = list(dict.fromkeys(input_hosts))
+            (recon_dir / "hosts.txt").write_text("\n".join(input_hosts) + ("\n" if input_hosts else ""), encoding="utf-8")
+            if not input_hosts:
+                tool_outcomes[step.name] = {"state": "skipped", "reason": "no in-scope or budget-reserved hosts"}
                 continue
         if step.name == "katana":
             crawl_urls = [
@@ -2210,8 +2706,183 @@ def run_recon(
                 tool_outcomes[step.name]["partial_output"] = True
             if len(attempts) > 1:
                 tool_outcomes[step.name]["retried_first_pass"] = True
+        elif step.name == "dnsx":
+            candidate_dns = parse_dnsx_jsonl(_read_lines(recon_dir / "dns.jsonl"))
+            resolved_candidates: list[str] = []
+            for candidate in subdomain_candidates:
+                host = str(candidate["host"])
+                if host not in candidate_hosts_dns_reserved:
+                    continue
+                dns_row = candidate_dns.get(host)
+                fingerprint = _dns_fingerprint(dns_row)
+                root_controls = [
+                    control
+                    for control in wildcard_control_hosts
+                    if control.endswith(f".{candidate['root']}")
+                ]
+                answered_controls = [control for control in root_controls if candidate_dns.get(control)]
+                control_fingerprints = [
+                    _dns_fingerprint(candidate_dns[control])
+                    for control in answered_controls
+                    if _dns_fingerprint(candidate_dns.get(control))
+                ]
+                candidate["dns_records"] = dns_row or {}
+                candidate["wildcard_dns_match"] = bool(fingerprint and fingerprint in control_fingerprints)
+                candidate["dns_fingerprint"] = list(fingerprint)
+                candidate["dns_control_count"] = len(root_controls)
+                candidate["dns_controls_answered"] = len(answered_controls)
+                candidate["dns_distinct_from_negative_controls"] = bool(
+                    fingerprint
+                    and len(root_controls) == 3
+                    and not answered_controls
+                    and completed.returncode == 0
+                )
+                candidate["state"] = "awaiting_http_fingerprint" if fingerprint else "not_resolved"
+                if fingerprint and host in candidate_hosts_dns_reserved:
+                    resolved_candidates.append(host)
+            candidate_hosts_for_http = resolved_candidates
+            candidate_budget_result["dnsx_state"] = "complete" if completed.returncode == 0 else "partial"
+            candidate_budget_result["resolved_candidates"] = len(resolved_candidates)
+            candidate_budget_result["wildcard_dns_controls_answered"] = sum(
+                candidate_dns.get(host) is not None for host in wildcard_control_hosts
+            )
+            if candidate_inventory_path:
+                candidate_inventory_path.write_text(
+                    "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in subdomain_candidates),
+                    encoding="utf-8",
+                )
         elif step.name == "httpx":
-            partial_http_rows = parse_httpx_jsonl(_read_lines(recon_dir / "http.jsonl"))
+            all_http_rows = parse_httpx_jsonl(_read_lines(recon_dir / "http.jsonl"))
+            control_rows_by_host: dict[str, dict[str, tuple[Any, ...]]] = {}
+            for row in all_http_rows:
+                if row["host"] not in set(wildcard_control_hosts):
+                    continue
+                fingerprint = _http_fingerprint(row, row["host"])
+                if fingerprint is not None:
+                    control_rows_by_host.setdefault(row["host"], {}).setdefault(str(fingerprint[0]), fingerprint)
+            control_fingerprints_by_root: dict[str, dict[str, list[tuple[Any, ...]]]] = {}
+            for root in dict.fromkeys(row["root"] for row in subdomain_candidates):
+                root_controls = {host for host in wildcard_control_hosts if host.endswith(f".{root}")}
+                by_scheme: dict[str, list[tuple[Any, ...]]] = {}
+                for control_host in root_controls:
+                    for scheme, fingerprint in control_rows_by_host.get(control_host, {}).items():
+                        by_scheme.setdefault(scheme, []).append(fingerprint)
+                control_fingerprints_by_root[root] = by_scheme
+            candidate_rows_by_host: dict[str, dict[str, tuple[Any, ...]]] = {}
+            for row in all_http_rows:
+                if row["host"] not in set(candidate_hosts_for_http):
+                    continue
+                fingerprint = _http_fingerprint(row, row["host"])
+                if fingerprint is not None:
+                    candidate_rows_by_host.setdefault(row["host"], {}).setdefault(str(fingerprint[0]), fingerprint)
+            candidate_http_rows = [
+                row for row in all_http_rows if row["host"] in set(candidate_hosts_for_http)
+            ]
+            for candidate in subdomain_candidates:
+                host = str(candidate["host"])
+                if host not in candidate_hosts_dns_reserved:
+                    continue
+                fingerprints = candidate_rows_by_host.get(host, {})
+                stable_controls_by_scheme: dict[str, tuple[tuple[Any, ...], int] | None] = {}
+                for scheme, controls in control_fingerprints_by_root.get(str(candidate["root"]), {}).items():
+                    counts: dict[tuple[Any, ...], int] = {}
+                    for control_fingerprint in controls:
+                        counts[control_fingerprint] = counts.get(control_fingerprint, 0) + 1
+                    stable = max(counts, key=counts.get) if counts else None
+                    stable_controls_by_scheme[scheme] = (stable, counts.get(stable, 0)) if stable else None
+                matching_wildcard = False
+                distinct_http = False
+                stable_control_count = 0
+                for scheme, fingerprint in fingerprints.items():
+                    baseline = stable_controls_by_scheme.get(scheme)
+                    if not baseline:
+                        continue
+                    stable_fingerprint, count = baseline
+                    stable_control_count = max(stable_control_count, count)
+                    if count >= 2 and fingerprint == stable_fingerprint:
+                        matching_wildcard = True
+                    elif count >= 2:
+                        distinct_http = True
+                candidate["http_fingerprints"] = [list(fingerprint) for fingerprint in fingerprints.values()]
+                candidate["http_fingerprint"] = next(
+                    (list(fingerprint) for fingerprint in fingerprints.values()), None
+                )
+                candidate["tls_fingerprint"] = next(
+                    (fingerprint[-1] for fingerprint in fingerprints.values() if fingerprint[-1]), ""
+                )
+                candidate["wildcard_http_match"] = matching_wildcard
+                dns_distinct = bool(candidate.get("dns_distinct_from_negative_controls"))
+                distinct = bool(fingerprints and (distinct_http or dns_distinct))
+                if distinct and scope_state(effective_policy, host) == "attackable":
+                    candidate["state"] = "distinct_service"
+                    candidate_hosts_promoted.add(host)
+                    if host not in active_hosts:
+                        active_hosts.append(host)
+                    result.targets.append(
+                        {
+                            "value": host,
+                            "state": "attackable",
+                            "source": "wildcard_candidate_fingerprint",
+                            "observations": [
+                                {
+                                    "kind": "bounded_subdomain_candidate",
+                                    "root": candidate["root"],
+                                    "depth": candidate["depth"],
+                                    "dns_fingerprint": candidate.get("dns_fingerprint") or [],
+                                    "http_fingerprint": candidate.get("http_fingerprint"),
+                                    "tls_fingerprint": candidate.get("tls_fingerprint") or None,
+                                }
+                            ],
+                        }
+                    )
+                else:
+                    if candidate.get("state") == "not_resolved":
+                        candidate["reason"] = "DNS lookup returned no candidate record."
+                    else:
+                        candidate["state"] = "wildcard_or_ambiguous"
+                        candidate["reason"] = (
+                            "response matches the stable random-label wildcard baseline"
+                            if matching_wildcard and not distinct_http
+                            else "HTTP fingerprint did not distinguish this host from wildcard controls"
+                            if fingerprints and stable_control_count >= 2
+                            else "no HTTP response was recorded for this resolved candidate"
+                            if not fingerprints
+                            else "DNS control responses were inconclusive; a stable HTTP baseline was unavailable"
+                            if not dns_distinct
+                            else "Candidate response did not differ from the stable wildcard baseline"
+                        )
+                    result.targets.append(
+                        {
+                            "value": host,
+                            "state": "candidate",
+                            "source": "wildcard_candidate",
+                            "observations": [
+                                {
+                                    "kind": "bounded_subdomain_candidate",
+                                    "root": candidate["root"],
+                                    "depth": candidate["depth"],
+                                    "candidate_state": candidate["state"],
+                                    "reason": candidate["reason"],
+                                }
+                            ],
+                        }
+                    )
+            candidate_budget_result["httpx_state"] = "complete" if completed.returncode == 0 else "partial"
+            candidate_budget_result["distinct_services"] = len(candidate_hosts_promoted)
+            candidate_budget_result["wildcard_or_ambiguous"] = sum(
+                row.get("state") == "wildcard_or_ambiguous" for row in subdomain_candidates
+            )
+            candidate_budget_result["not_resolved"] = sum(
+                row.get("state") == "not_resolved" for row in subdomain_candidates
+            )
+            candidate_budget_result["random_label_http_baseline_count"] = len(
+                {host for host in wildcard_control_hosts if control_rows_by_host.get(host)}
+            )
+            candidate_inventory_path.write_text(
+                "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in subdomain_candidates),
+                encoding="utf-8",
+            )
+            partial_http_rows = [row for row in all_http_rows if row["host"] in set(active_hosts)]
             for row in partial_http_rows:
                 host = normalize_host(row.get("host") or host_from_url(str(row.get("url") or "")))
                 if host and host in active_hosts and not any(item.get("value") == host for item in result.targets):
@@ -2246,6 +2917,27 @@ def run_recon(
                     "routes": len(partial_crawl_rows),
                 },
             )
+
+    if wildcard_roots and candidate_budget_result.get("state") == "not_started":
+        subdomain_candidates = generate_subdomain_candidates(
+            wildcard_roots,
+            active_hosts,
+            limit=subdomain_candidate_limit,
+            extra_labels=subdomain_wordlist,
+        )
+        missing_dnsx = any(item.get("tool") == "dnsx" for item in skipped)
+        candidate_budget_result = {
+            "state": "not_run",
+            "generated": len(subdomain_candidates),
+            "wordlist_labels": len(subdomain_wordlist),
+            "dns_reserved": 0,
+            "reason": "dnsx is unavailable; candidate names are retained without active DNS or HTTP requests."
+            if missing_dnsx
+            else "No DNS candidate phase completed; candidate names are retained without promotion.",
+        }
+        for row in subdomain_candidates:
+            row["state"] = "not_checked_tool_unavailable"
+            row["reason"] = candidate_budget_result["reason"]
 
     if wildcard_roots:
         passive_source_names = ("subfinder", "gau")
@@ -2300,6 +2992,10 @@ def run_recon(
                 "roots": len(wildcard_roots),
                 "discovered_in_scope": discovered_in_scope,
                 "excluded_by_scope": excluded_discovered,
+                "candidate_discovery": {
+                    **candidate_budget_result,
+                    "distinct_services": len(candidate_hosts_promoted),
+                },
                 "sources": {name: tool_outcomes.get(name) for name in ("subfinder", "gau") if name in tool_outcomes},
                 **({"reason": subfinder_reason} if subfinder_reason else {}),
             },
@@ -2554,6 +3250,128 @@ def run_recon(
         },
     )
     result.target_profile = merge_profiles(page_profiles)
+    certificate_candidates: dict[str, dict[str, Any]] = {}
+    for row in http_rows:
+        observed_on = str(row.get("host") or "")
+        for name in row.get("certificate_names") or []:
+            candidate = str(name or "").strip().lower().rstrip(".")
+            if not candidate:
+                continue
+            is_wildcard = candidate.startswith("*.")
+            concrete_name = f"pah-certificate-check.{candidate[2:]}" if is_wildcard else candidate
+            state = scope_state(effective_policy, concrete_name)
+            entry = certificate_candidates.setdefault(
+                candidate,
+                {
+                    "name": candidate,
+                    "state": "candidate" if state == "attackable" else "out_of_scope",
+                    "scope_state": state,
+                    "wildcard": is_wildcard,
+                    "observed_on": [],
+                },
+            )
+            if observed_on and observed_on not in entry["observed_on"]:
+                entry["observed_on"].append(observed_on)
+    if certificate_candidates:
+        result.target_profile["certificate_name_candidates"] = sorted(
+            certificate_candidates.values(), key=lambda item: (item["state"] != "candidate", item["name"])
+        )[:200]
+    if wildcard_roots:
+        existing_target_values = {str(item.get("value") or "") for item in result.targets}
+        known_candidate_hosts = {str(item.get("host") or "") for item in subdomain_candidates}
+        for certificate in certificate_candidates.values():
+            if not certificate.get("wildcard") or certificate.get("state") != "candidate":
+                continue
+            root = str(certificate.get("name") or "")[2:]
+            if not root:
+                continue
+            for row in generate_subdomain_candidates(
+                [root],
+                active_hosts,
+                limit=min(8, subdomain_candidate_limit),
+                extra_labels=subdomain_wordlist,
+            ):
+                host = str(row.get("host") or "")
+                if (
+                    not host
+                    or host in existing_target_values
+                    or host in known_candidate_hosts
+                    or scope_state(effective_policy, host) != "attackable"
+                ):
+                    continue
+                row.update(
+                    {
+                        "source": "wildcard_certificate_san",
+                        "state": "not_checked_certificate_candidate",
+                        "reason": "Derived from an in-scope wildcard certificate name; retained as a lead and not probed during this recon pass.",
+                    }
+                )
+                subdomain_candidates.append(row)
+                known_candidate_hosts.add(host)
+        for candidate in subdomain_candidates:
+            host = str(candidate.get("host") or "")
+            if not host or host in existing_target_values:
+                continue
+            if candidate.get("state") == "distinct_service":
+                continue
+            observations = [
+                {
+                    "kind": "wildcard_certificate_candidate"
+                    if candidate.get("source") == "wildcard_certificate_san"
+                    else "bounded_subdomain_candidate",
+                    "root": candidate.get("root"),
+                    "depth": candidate.get("depth"),
+                    "candidate_state": candidate.get("state") or "not_evaluated",
+                    "reason": candidate.get("reason") or "candidate was not distinguished from the wildcard baseline",
+                    "dns_fingerprint": candidate.get("dns_fingerprint") or [],
+                    "tls_fingerprint": candidate.get("tls_fingerprint") or None,
+                }
+            ]
+            result.targets.append(
+                {
+                    "value": host,
+                    "state": "candidate",
+                    "source": str(candidate.get("source") or "wildcard_candidate"),
+                    "observations": observations,
+                }
+            )
+            existing_target_values.add(host)
+        result.target_profile["subdomain_candidate_inventory"] = {
+            "version": 2,
+            "explicit_wildcard_roots": wildcard_roots,
+            "generation_limit": subdomain_candidate_limit,
+            "wordlist": subdomain_wordlist_metadata,
+            "budget": candidate_budget_result,
+            "candidate_count": len(subdomain_candidates),
+            "wildcard_candidate_count": sum(
+                row.get("source") != "wildcard_certificate_san" for row in subdomain_candidates
+            ),
+            "certificate_san_candidate_count": sum(
+                row.get("source") == "wildcard_certificate_san" for row in subdomain_candidates
+            ),
+            "dns_reserved_names": len(candidate_hosts_dns_reserved) + len(wildcard_control_hosts),
+            "http_probed_candidates": len({str(row.get("host") or "") for row in candidate_http_rows if row.get("host")}),
+            "distinct_services": len(candidate_hosts_promoted),
+            "candidate_artifact": "recon/subdomain-candidate-results.jsonl",
+        }
+        result.target_profile["subdomain_candidates"] = [
+            {
+                "host": row.get("host"),
+                "root": row.get("root"),
+                "depth": row.get("depth"),
+                "source": row.get("source"),
+                "state": row.get("state"),
+                "reason": row.get("reason"),
+                "dns_fingerprint": row.get("dns_fingerprint") or [],
+                "http_fingerprint": row.get("http_fingerprint"),
+                "tls_fingerprint": row.get("tls_fingerprint") or None,
+            }
+            for row in subdomain_candidates[:100]
+        ]
+        candidate_inventory_path.write_text(
+            "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in subdomain_candidates),
+            encoding="utf-8",
+        )
     result.target_profile["crawler"] = crawler_profile
     result.target_profile["javascript_assets"] = javascript_assets
     result.target_profile["javascript_analysis_version"] = JAVASCRIPT_ANALYSIS_VERSION
@@ -2728,6 +3546,7 @@ def run_recon(
                     allow_auth_origin=allow_auth_origin,
                     action_decider=action_decider,
                     cancel_check=cancel_check,
+                    target_headers_by_host=target_headers_by_host,
                 )
             except CyberSafetyBlocked as exc:
                 # A model-policy block during browser login is an authentication

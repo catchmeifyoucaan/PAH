@@ -35,10 +35,59 @@ const AUTO_WORKFLOW_ID = '__auto_web__';
 const TARGET_WORKFLOW_RE = /^web target — (?:.+ — )?autonomous(?: v\d+)?$/i;
 const isTargetWorkflowName = (name) => TARGET_WORKFLOW_RE.test(String(name || '').trim());
 const CURRENT_WEB_WORKFLOW = 'Web target — autonomous v4';
+const RESERVED_TARGET_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'host',
+  'content-length',
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'transfer-encoding',
+  'upgrade',
+  'te',
+  'trailer',
+]);
+function parseTargetRequestHeaders(input) {
+  const lines = String(input || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const errors = [];
+  const headers = [];
+  const seen = new Set();
+  if (lines.length > 20) errors.push('Use at most 20 headers.');
+  for (const [index, line] of lines.slice(0, 20).entries()) {
+    const separator = line.indexOf(':');
+    const name = separator >= 0 ? line.slice(0, separator).trim() : '';
+    const value = separator >= 0 ? line.slice(separator + 1).trim() : '';
+    const normalized = name.toLowerCase();
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/.test(name)) {
+      errors.push(`Line ${index + 1}: enter a valid header name followed by a colon.`);
+    } else if (
+      RESERVED_TARGET_HEADERS.has(normalized) ||
+      normalized.startsWith('proxy-') ||
+      normalized.startsWith('sec-')
+    ) {
+      errors.push(`Line ${index + 1}: this header is reserved.`);
+    } else if (seen.has(normalized)) {
+      errors.push(`Line ${index + 1}: header names must be unique.`);
+    } else if (!value || value.length > 4096 || /[^\x20-\x7e]/.test(value)) {
+      errors.push(`Line ${index + 1}: enter a printable value up to 4 KiB.`);
+    } else {
+      seen.add(normalized);
+      headers.push({ name, value });
+    }
+  }
+  if (headers.reduce((sum, header) => sum + header.name.length + header.value.length, 0) > 8192) {
+    errors.push('Combined header data may not exceed 8 KiB.');
+  }
+  return { headers: errors.length ? [] : headers, errors };
+}
 const isOldManagedWebWorkflow = (workflow) =>
-  workflow?.managedBy === 'open-kritt' &&
-  isTargetWorkflowName(workflow.name) &&
-  workflow.name !== CURRENT_WEB_WORKFLOW;
+  workflow?.managedBy === 'open-kritt' && isTargetWorkflowName(workflow.name) && workflow.name !== CURRENT_WEB_WORKFLOW;
 const AUTO_WORKFLOW_OPTION = {
   id: AUTO_WORKFLOW_ID,
   name: 'Auto — shared Web2 campaign',
@@ -216,6 +265,10 @@ export default function CreateScan() {
     scopeMode: 'standard',
     scopeRate: '5',
     reconPageBudget: '250',
+    scopeRequestBudget: '',
+    scopeDurationMinutes: '',
+    targetRequestHeadersText: '',
+    webGoals: '',
     scopeStates: {}, // host -> attackable | visit_only | blocked
     authProfiles: [], // [{ label, kind, role, secretRef }] — metadata only, never secrets
     controlledTestObjects: [], // Synthetic, operator-owned objects for deterministic role checks.
@@ -306,9 +359,7 @@ export default function CreateScan() {
                     ? defaultWorkflowForTarget(workflows, targetProfile, draft.workflowId)
                     : AUTO_WORKFLOW_ID,
                 postScriptId: postScriptIds[0] || defaultPostScriptIds[0] || '',
-                postScriptIds: postScriptIds.length
-                  ? postScriptIds
-                  : defaultPostScriptIds,
+                postScriptIds: postScriptIds.length ? postScriptIds : defaultPostScriptIds,
                 agentSkillIds: selectedSkills.length
                   ? selectedSkills
                   : defaultAgentSkillIdsForTarget(agentSkills, targetKind, targetProfile),
@@ -417,16 +468,8 @@ export default function CreateScan() {
       (workflow) => !isOldManagedWebWorkflow(workflow)
     ),
   ];
-  const agentSkills = resourcesForManualSelection(
-    useNewestFirst(refData?.agentSkills),
-    form.targetKind,
-    targetProfile
-  );
-  const postScripts = resourcesForManualSelection(
-    useNewestFirst(refData?.postScripts),
-    form.targetKind,
-    targetProfile
-  );
+  const agentSkills = resourcesForManualSelection(useNewestFirst(refData?.agentSkills), form.targetKind, targetProfile);
+  const postScripts = resourcesForManualSelection(useNewestFirst(refData?.postScripts), form.targetKind, targetProfile);
   const severityRankers = resourcesForManualSelection(
     useNewestFirst(refData?.severityRankers),
     form.targetKind,
@@ -469,11 +512,13 @@ export default function CreateScan() {
       return;
     }
     try {
-      const imported = await Promise.all(selected.map(async (file) => ({
-        filename: file.name,
-        content: await file.text(),
-        bytes: file.size,
-      })));
+      const imported = await Promise.all(
+        selected.map(async (file) => ({
+          filename: file.name,
+          content: await file.text(),
+          bytes: file.size,
+        }))
+      );
       set({ webContextFiles: [...current, ...imported] });
     } catch {
       setContextUploadError('Could not read one of the selected files.');
@@ -594,7 +639,16 @@ export default function CreateScan() {
     Number(form.scopeRate) <= 50 &&
     /^\d+$/.test(form.reconPageBudget.trim()) &&
     Number(form.reconPageBudget) >= 10 &&
-    Number(form.reconPageBudget) <= 5000;
+    Number(form.reconPageBudget) <= 5000 &&
+    (!form.scopeRequestBudget.trim() ||
+      (/^\d+$/.test(form.scopeRequestBudget.trim()) &&
+        Number(form.scopeRequestBudget) >= 1 &&
+        Number(form.scopeRequestBudget) <= 10_000_000)) &&
+    (!form.scopeDurationMinutes.trim() ||
+      (/^\d+$/.test(form.scopeDurationMinutes.trim()) &&
+        Number(form.scopeDurationMinutes) >= 1 &&
+        Number(form.scopeDurationMinutes) <= 43_200));
+  const targetRequestHeaders = parseTargetRequestHeaders(form.targetRequestHeadersText);
 
   const checkTarget = async () => {
     if (preflight.busy) return;
@@ -649,6 +703,7 @@ export default function CreateScan() {
     selectedPostScriptIds.length > 0 &&
     targetValid &&
     (form.targetKind === 'repository' || scopeLimitsValid) &&
+    (form.targetKind === 'repository' || targetRequestHeaders.errors.length === 0) &&
     (form.targetKind === 'repository' || authProfilesValid) &&
     (form.targetKind === 'repository' || controlledTestObjectsValid) &&
     dependenciesValid &&
@@ -768,7 +823,17 @@ export default function CreateScan() {
               })),
               rate_limit_rps: Number(form.scopeRate),
               max_recon_pages: Number(form.reconPageBudget),
+              ...(form.scopeRequestBudget.trim() ? { max_total_requests: Number(form.scopeRequestBudget) } : {}),
+              ...(form.scopeDurationMinutes.trim()
+                ? { max_duration_seconds: Number(form.scopeDurationMinutes) * 60 }
+                : {}),
+              goals: form.webGoals
+                .split(/\r?\n/)
+                .map((goal) => goal.trim())
+                .filter(Boolean)
+                .slice(0, 20),
             },
+            ...(targetRequestHeaders.headers.length ? { target_request_headers: targetRequestHeaders.headers } : {}),
             ...(form.webContextFiles?.length
               ? { web_context_files: form.webContextFiles.map(({ filename, content }) => ({ filename, content })) }
               : {}),
@@ -1028,8 +1093,8 @@ export default function CreateScan() {
           )}
 
           <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-3)', margin: '-10px 0 18px' }}>
-            All non-stale PAH and Web3 skills, post-scripts, and rankers are available under any hunt profile. PAH
-            Full Audit is available for General source code and Web3 repository scans.
+            All non-stale PAH and Web3 skills, post-scripts, and rankers are available under any hunt profile. PAH Full
+            Audit is available for General source code and Web3 repository scans.
           </div>
 
           {form.targetKind === 'repository' && (
@@ -1296,7 +1361,7 @@ export default function CreateScan() {
                 )}
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 12 }}>
-                  <Field label="maximum request rate per host" small>
+                  <Field label="maximum request rate per second (total)" small>
                     <Input
                       mono
                       small
@@ -1314,7 +1379,85 @@ export default function CreateScan() {
                     />
                   </Field>
                 </div>
-                {!scopeLimitsValid && <FieldError>Use a rate of 1–50 per second and a page budget of 10–5,000.</FieldError>}
+                {!scopeLimitsValid && (
+                  <FieldError>
+                    Use a rate of 1–50 per second and a page budget of 10–5,000. Optional request and duration caps must
+                    be whole numbers within their stated ranges.
+                  </FieldError>
+                )}
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 10 }}>
+                  <Field label="total request budget (optional)" small>
+                    <Input
+                      mono
+                      small
+                      value={form.scopeRequestBudget}
+                      onChange={(e) => set({ scopeRequestBudget: e.target.value })}
+                      placeholder="No cap"
+                    />
+                  </Field>
+                  <Field label="duration cap in minutes (optional)" small>
+                    <Input
+                      mono
+                      small
+                      value={form.scopeDurationMinutes}
+                      onChange={(e) => set({ scopeDurationMinutes: e.target.value })}
+                      placeholder="No cap"
+                    />
+                  </Field>
+                </div>
+                <Field label="hunt goals (optional, one per line)" small>
+                  <textarea
+                    value={form.webGoals}
+                    onChange={(e) => set({ webGoals: e.target.value })}
+                    placeholder={
+                      'e.g. Check whether the upload form permits stored content execution\nCompare project and administrator access to the same test record'
+                    }
+                    style={{
+                      width: '100%',
+                      minHeight: 76,
+                      padding: 10,
+                      borderRadius: 9,
+                      border: '1px solid var(--border)',
+                      background: 'var(--surface-2)',
+                      color: 'var(--text)',
+                      fontSize: 12.5,
+                      resize: 'vertical',
+                    }}
+                  />
+                  <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 5 }}>
+                    Goals guide prioritization; they do not count as evidence. Scope remains frozen to the hosts above.
+                  </div>
+                </Field>
+
+                <Field label="send with every request (optional, one header per line)" small>
+                  <textarea
+                    value={form.targetRequestHeadersText}
+                    onChange={(e) => set({ targetRequestHeadersText: e.target.value })}
+                    placeholder="X-Bug-Bounty: researcher-name"
+                    autoComplete="off"
+                    spellCheck={false}
+                    style={{
+                      width: '100%',
+                      minHeight: 58,
+                      padding: 10,
+                      borderRadius: 9,
+                      border: `1px solid ${targetRequestHeaders.errors.length ? 'var(--fail)' : 'var(--border)'}`,
+                      background: 'var(--surface-2)',
+                      color: 'var(--text)',
+                      fontSize: 12.5,
+                      fontFamily: 'var(--font-mono)',
+                      resize: 'vertical',
+                    }}
+                  />
+                  {targetRequestHeaders.errors.map((error) => (
+                    <FieldError key={error}>{error}</FieldError>
+                  ))}
+                  <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 5 }}>
+                    Stored privately and sent only to selected attackable HTTPS hosts through PAH managed browser and
+                    broker requests.
+                  </div>
+                </Field>
 
                 {preflight.error && <FieldError>{preflight.error}</FieldError>}
                 {preflight.result && (
@@ -1364,9 +1507,9 @@ export default function CreateScan() {
                 <div style={{ fontSize: 12.5, fontWeight: 600 }}>API and request context (optional)</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-3)', marginTop: 4, lineHeight: 1.5 }}>
                   Import OpenAPI/Swagger JSON, HAR, Postman JSON, Burp XML, or GraphQL schema files. Open·kritt keeps
-                  only in-scope routes, methods, and parameter names; it discards request headers, cookies, query values,
-                  and body values. Path values are retained as route evidence, so remove captures containing reset links
-                  or other path-embedded secrets before importing. Keep credentials in Auth profiles.
+                  only in-scope routes, methods, and parameter names; it discards request headers, cookies, query
+                  values, and body values. Path values are retained as route evidence, so remove captures containing
+                  reset links or other path-embedded secrets before importing. Keep credentials in Auth profiles.
                 </div>
                 <input
                   type="file"
@@ -1400,7 +1543,8 @@ export default function CreateScan() {
                   </div>
                 )}
                 <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 8 }}>
-                  Up to 5 files · 512 KiB each · 800 KiB combined. Imported routes are filtered against the frozen scope.
+                  Up to 5 files · 512 KiB each · 800 KiB combined. Imported routes are filtered against the frozen
+                  scope.
                 </div>
               </div>
 
@@ -1423,9 +1567,9 @@ export default function CreateScan() {
               >
                 <div style={{ fontSize: 12.5, fontWeight: 600 }}>Controlled test objects (optional)</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-3)', marginTop: 4, lineHeight: 1.5 }}>
-                  Add a synthetic object URL, the test identity that owns it, a second test identity, and a unique marker
-                  that appears only in that object. The deterministic validator compares only these configured identities
-                  and this marker; it does not enumerate other records.
+                  Add a synthetic object URL, the test identity that owns it, a second test identity, and a unique
+                  marker that appears only in that object. The deterministic validator compares only these configured
+                  identities and this marker; it does not enumerate other records.
                 </div>
                 {controlledTestObjects.map((item, index) => (
                   <div
@@ -1463,7 +1607,11 @@ export default function CreateScan() {
                       >
                         <option value="">Choose profile</option>
                         {form.authProfiles.map((profile) => (
-                          <option key={profile.label} value={profile.label} disabled={profile.label === item.ownerLabel}>
+                          <option
+                            key={profile.label}
+                            value={profile.label}
+                            disabled={profile.label === item.ownerLabel}
+                          >
                             {profile.label}
                           </option>
                         ))}
@@ -1491,7 +1639,9 @@ export default function CreateScan() {
                         variant="subtle"
                         style={{ height: 28 }}
                         onClick={() =>
-                          set({ controlledTestObjects: controlledTestObjects.filter((_, itemIndex) => itemIndex !== index) })
+                          set({
+                            controlledTestObjects: controlledTestObjects.filter((_, itemIndex) => itemIndex !== index),
+                          })
                         }
                       >
                         Remove object
@@ -1516,7 +1666,9 @@ export default function CreateScan() {
                   </Button>
                 )}
                 {!controlledTestObjectsValid && controlledTestObjects.length > 0 && (
-                  <FieldError>Complete each row with an in-scope URL, two different profiles, and an 8–128 character marker.</FieldError>
+                  <FieldError>
+                    Complete each row with an in-scope URL, two different profiles, and an 8–128 character marker.
+                  </FieldError>
                 )}
               </div>
 
@@ -1797,7 +1949,11 @@ export default function CreateScan() {
                     <textarea
                       value={form.extra[k] || ''}
                       onChange={(e) => setExtra(k, e.target.value)}
-                      placeholder={k === 'pah_program_context' ? 'Program policy: name, URL, date, scope, exclusions and payout rules' : 'Required by the selected script'}
+                      placeholder={
+                        k === 'pah_program_context'
+                          ? 'Program policy: name, URL, date, scope, exclusions and payout rules'
+                          : 'Required by the selected script'
+                      }
                       spellCheck={false}
                       className="mono"
                       style={{
@@ -2056,8 +2212,8 @@ export default function CreateScan() {
           </div>
           <Pagination {...postScriptPages} itemLabel="post-scripts" compact />
           <div className="mono" style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 7 }}>
-            {selectedPostScriptIds.length} selected. At least one post-script is required. The first selected script
-            is stored as the scan primary; all selected scripts run after ranking.
+            {selectedPostScriptIds.length} selected. At least one post-script is required. The first selected script is
+            stored as the scan primary; all selected scripts run after ranking.
           </div>
 
           {/* ===================== SEVERITY RANKER ===================== */}
@@ -2316,7 +2472,8 @@ export function ScanLaunchDialog({ saving = false, onClose, onChoose }) {
           Concurrent scan capacity is full
         </div>
         <div style={{ marginTop: 8, color: 'var(--text-2)', fontSize: 13.5, lineHeight: 1.55 }}>
-          Keep this scan pending for the next available concurrent slot, or queue it to wait until the active pool is empty.
+          Keep this scan pending for the next available concurrent slot, or queue it to wait until the active pool is
+          empty.
         </div>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 9, marginTop: 22 }}>
           <Button variant="ghost" disabled={saving} onClick={() => onChoose('queue')}>

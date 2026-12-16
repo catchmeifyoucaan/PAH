@@ -43,7 +43,7 @@ import {
   multiOutputDepthKey,
   isMultiOutputDepthKey,
 } from './constants.js';
-import { normalizeScopePolicy, scopeHostState } from './webScope.js';
+import { normalizeScopeHost, normalizeScopePolicy, scopeHostState } from './webScope.js';
 import { parseWebContextFiles } from './webContext.js';
 import {
   LIVE_WEB_TARGET_KINDS,
@@ -146,7 +146,11 @@ export function validateWorkflow(body) {
 
   const name = typeof body?.name === 'string' ? body.name.trim() : '';
   if (!name) push('name', 'Workflow name is required.');
-  const targetProfile = normalizeResourceTargetProfile(body?.targetProfile ?? body?.target_profile, 'targetProfile', push);
+  const targetProfile = normalizeResourceTargetProfile(
+    body?.targetProfile ?? body?.target_profile,
+    'targetProfile',
+    push
+  );
 
   const levels = Array.isArray(body?.levels) ? body.levels : null;
   if (!levels || levels.length === 0) {
@@ -328,7 +332,11 @@ export function validatePostScript(body) {
 
   const name = typeof body?.name === 'string' ? body.name.trim() : '';
   if (!name) push('name', 'Post-script name is required.');
-  const targetProfile = normalizeResourceTargetProfile(body?.targetProfile ?? body?.target_profile, 'targetProfile', push);
+  const targetProfile = normalizeResourceTargetProfile(
+    body?.targetProfile ?? body?.target_profile,
+    'targetProfile',
+    push
+  );
 
   const content = typeof body?.content === 'string' ? body.content : '';
   if (!content.trim()) push('content', 'Content is required.');
@@ -537,7 +545,11 @@ export function validateAgentSkill(body) {
 
   const name = typeof body?.name === 'string' ? body.name.trim() : '';
   if (!name) push('name', 'Skill name is required.');
-  const targetProfile = normalizeResourceTargetProfile(body?.targetProfile ?? body?.target_profile, 'targetProfile', push);
+  const targetProfile = normalizeResourceTargetProfile(
+    body?.targetProfile ?? body?.target_profile,
+    'targetProfile',
+    push
+  );
 
   const slug = normalizeSkillSlug(body?.slug || name);
   if (!slug) push('slug', 'Skill slug is required.');
@@ -577,7 +589,11 @@ export function validateSeverityRanker(body) {
 
   const name = typeof body?.name === 'string' ? body.name.trim() : '';
   if (!name) push('name', 'Ranker name is required.');
-  const targetProfile = normalizeResourceTargetProfile(body?.targetProfile ?? body?.target_profile, 'targetProfile', push);
+  const targetProfile = normalizeResourceTargetProfile(
+    body?.targetProfile ?? body?.target_profile,
+    'targetProfile',
+    push
+  );
 
   const content = typeof body?.content === 'string' ? body.content : '';
   if (!content.trim()) push('content', 'Content is required.');
@@ -810,7 +826,10 @@ function normalizeControlledTestObjects(input, authProfiles, scopePolicy, push) 
     }
     if (!url) push(`controlled_test_objects[${index}].url`, 'Enter the exact URL for the controlled test object.');
     else if (scopeHostState(scopePolicy, new URL(url).hostname) !== 'attackable') {
-      push(`controlled_test_objects[${index}].url`, 'The controlled object URL must be on an attackable in-scope host.');
+      push(
+        `controlled_test_objects[${index}].url`,
+        'The controlled object URL must be on an attackable in-scope host.'
+      );
     }
     if (!labels.has(ownerLabel)) {
       push(`controlled_test_objects[${index}].owner_label`, 'Choose an owner identity from the scan auth profiles.');
@@ -819,19 +838,111 @@ function normalizeControlledTestObjects(input, authProfiles, scopePolicy, push) 
       push(`controlled_test_objects[${index}].attacker_label`, 'Choose a different configured test identity.');
     }
     if (responseMarker.length < 8 || responseMarker.length > 128 || /[\r\n]/.test(responseMarker)) {
-      push(`controlled_test_objects[${index}].response_marker`, 'Use a synthetic marker of 8–128 characters on one line.');
+      push(
+        `controlled_test_objects[${index}].response_marker`,
+        'Use a synthetic marker of 8–128 characters on one line.'
+      );
     }
     if (propertyName && (propertyName.length > 100 || !/^[A-Za-z0-9_$.-]+$/.test(propertyName))) {
       push(`controlled_test_objects[${index}].property_name`, 'property_name must be a short JSON field path.');
       continue;
     }
-    if (!url || !labels.has(ownerLabel) || !labels.has(attackerLabel) || ownerLabel === attackerLabel || responseMarker.length < 8 || responseMarker.length > 128 || /[\r\n]/.test(responseMarker)) continue;
+    if (
+      !url ||
+      !labels.has(ownerLabel) ||
+      !labels.has(attackerLabel) ||
+      ownerLabel === attackerLabel ||
+      responseMarker.length < 8 ||
+      responseMarker.length > 128 ||
+      /[\r\n]/.test(responseMarker)
+    )
+      continue;
     const key = `${url}\n${ownerLabel}\n${attackerLabel}`;
     if (seen.has(key)) continue;
     seen.add(key);
     objects.push({ url, ownerLabel, attackerLabel, responseMarker, ...(propertyName ? { propertyName } : {}) });
   }
   return objects;
+}
+
+function normalizeTargetRequestHeaders(input, scopePolicy, push) {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input)) {
+    push('target_request_headers', 'target_request_headers must be an array of name/value entries.');
+    return [];
+  }
+  if (input.length > 20) push('target_request_headers', 'Provide at most 20 custom request headers.');
+  const forbidden = new Set([
+    'authorization',
+    'proxy-authorization',
+    'cookie',
+    'set-cookie',
+    'host',
+    'content-length',
+    'connection',
+    'keep-alive',
+    'proxy-connection',
+    'transfer-encoding',
+    'upgrade',
+    'te',
+    'trailer',
+  ]);
+  const allowedHosts = (scopePolicy?.hosts || [])
+    .filter((host) => host.state === 'attackable')
+    .map((host) => host.value);
+  const seen = new Set();
+  const headers = [];
+  for (const [index, raw] of input.slice(0, 20).entries()) {
+    const item = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const name = String(item.name ?? '').trim();
+    const value = String(item.value ?? '');
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/.test(name)) {
+      push(`target_request_headers[${index}].name`, 'Header name contains invalid characters.');
+      continue;
+    }
+    const normalized = name.toLowerCase();
+    if (forbidden.has(normalized) || normalized.startsWith('proxy-') || normalized.startsWith('sec-')) {
+      push(
+        `target_request_headers[${index}].name`,
+        'This header is reserved or could expose credentials outside the intended target flow.'
+      );
+      continue;
+    }
+    if (seen.has(normalized)) {
+      push(`target_request_headers[${index}].name`, 'Header names must be unique, ignoring case.');
+      continue;
+    }
+    seen.add(normalized);
+    if (!value || value.length > 4096 || /[^\x20-\x7e]/.test(value)) {
+      push(
+        `target_request_headers[${index}].value`,
+        'Header value must be non-empty, at most 4 KiB, and contain no control line breaks.'
+      );
+      continue;
+    }
+    let hosts = allowedHosts;
+    if (item.hosts !== undefined) {
+      if (!Array.isArray(item.hosts) || item.hosts.length === 0) {
+        push(`target_request_headers[${index}].hosts`, 'Select at least one attackable host for this header.');
+        continue;
+      }
+      hosts = [...new Set(item.hosts.map(normalizeScopeHost).filter(Boolean))];
+      if (hosts.some((host) => scopeHostState(scopePolicy, host) !== 'attackable')) {
+        push(`target_request_headers[${index}].hosts`, 'Custom headers may only be sent to attackable in-scope hosts.');
+        continue;
+      }
+    }
+    if (!hosts.length) {
+      push(`target_request_headers[${index}].hosts`, 'No attackable hosts are available for this header.');
+      continue;
+    }
+    headers.push({ name, value, hosts });
+  }
+  if (headers.reduce((sum, header) => sum + header.name.length + header.value.length, 0) > 8192) {
+    push('target_request_headers', 'Combined custom header data may not exceed 8 KiB.');
+    return [];
+  }
+  return headers;
 }
 
 export function validateScan(body, { localNames = null } = {}) {
@@ -875,6 +986,7 @@ export function validateScan(body, { localNames = null } = {}) {
   let target;
   let targetSpec = null;
   let scopePolicy = null;
+  let targetRequestHeaders = [];
   let authProfiles = [];
   let dependencies = [];
   if (targetKind === 'repository') {
@@ -926,6 +1038,11 @@ export function validateScan(body, { localNames = null } = {}) {
     });
     errors.push(...scope.errors);
     scopePolicy = scope.policy;
+    targetRequestHeaders = normalizeTargetRequestHeaders(
+      body?.target_request_headers ?? body?.targetRequestHeaders,
+      scopePolicy,
+      push
+    );
     const context = parseWebContextFiles(body?.web_context_files ?? body?.webContextFiles, scopePolicy);
     for (const message of context.errors) push('web_context_files', message);
     if (context.endpoints.length) targetSpec.context_endpoints = context.endpoints;
@@ -945,7 +1062,9 @@ export function validateScan(body, { localNames = null } = {}) {
     );
     if (controlledObjects.length) {
       targetSpec.controlled_test_objects = controlledObjects;
-      const endpoints = new Map((targetSpec.context_endpoints || []).map((endpoint) => [`${endpoint.method} ${endpoint.url}`, endpoint]));
+      const endpoints = new Map(
+        (targetSpec.context_endpoints || []).map((endpoint) => [`${endpoint.method} ${endpoint.url}`, endpoint])
+      );
       for (const object of controlledObjects) {
         const key = `GET ${object.url}`;
         const objectParams = [...new URL(object.url).searchParams.keys()];
@@ -966,6 +1085,9 @@ export function validateScan(body, { localNames = null } = {}) {
   }
   if (targetKind === 'repository' && (body?.scope_policy ?? body?.scopePolicy) !== undefined) {
     push('scope_policy', 'Scope policies are only supported for live web targets.');
+  }
+  if (targetKind === 'repository' && (body?.target_request_headers ?? body?.targetRequestHeaders) !== undefined) {
+    push('target_request_headers', 'Custom target request headers are only supported for live web targets.');
   }
   if (
     targetKind === 'repository' &&
@@ -1014,6 +1136,7 @@ export function validateScan(body, { localNames = null } = {}) {
     targetProfile,
     targetSpec,
     scopePolicy,
+    targetRequestHeaders,
     authProfiles,
     repoKind: target.kind,
     repoFull: target.repoFull,

@@ -409,6 +409,14 @@ def _scope_sidecar_spec(cmd: list[str], parent_env: dict[str, str] | None = None
         secret_host = _host_path_for_engine_data_path(auth_secret)
         spec["auth_secret"] = secret_host
         spec["auth_log"] = f"/evidence/auth-broker-{network[-16:]}.jsonl"
+    budget_ledger = str((parent_env or {}).get("KRITT_SCOPE_BUDGET_LEDGER") or "").strip()
+    if budget_ledger:
+        if not Path(budget_ledger).is_file():
+            raise HarnessError(
+                "The shared scan request ledger is unavailable in engine storage.",
+                code="configuration_error",
+            )
+        spec["request_ledger_dir"] = _host_path_for_engine_data_path(str(Path(budget_ledger).parent))
     guard_dir = str((parent_env or {}).get("KRITT_SCOPE_GUARD_DIR") or "").strip()
     if guard_dir:
         if not Path(guard_dir).is_dir():
@@ -460,6 +468,10 @@ def _start_scope_sidecar(docker: str, cmd: list[str], spec: dict[str, str]) -> N
     ]
     if spec.get("auth_secret"):
         docker_args.extend(["--mount", f"type=bind,src={spec['auth_secret']},dst=/auth/config.json,readonly"])
+    if spec.get("request_ledger_dir"):
+        docker_args.extend(
+            ["--mount", f"type=bind,src={spec['request_ledger_dir']},dst=/scope/budget"]
+        )
     if spec.get("guard_dir"):
         docker_args.extend(["--mount", f"type=bind,src={spec['guard_dir']},dst=/scope/escalation,readonly"])
     sidecar = [

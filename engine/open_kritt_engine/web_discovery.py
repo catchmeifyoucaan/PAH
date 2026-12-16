@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 
 class _PageSignals(HTMLParser):
@@ -44,6 +44,7 @@ class _PageSignals(HTMLParser):
                     "autocomplete": values.get("autocomplete", "").lower(),
                     "aria_label": values.get("aria-label", ""),
                     "placeholder": values.get("placeholder", ""),
+                    "required": "required" in values or values.get("aria-required", "").lower() == "true",
                 }
             )
 
@@ -85,6 +86,41 @@ def fingerprint_page(
         safe_url = str(url).split("#", 1)[0].split("?", 1)[0]
     header_map = {str(key).lower(): str(value) for key, value in (headers or {}).items()}
     page = _signals(html)
+    forms: list[dict[str, Any]] = []
+    for form in page.forms[:100]:
+        try:
+            action = urljoin(url, form.get("action") or url)
+            action_parts = urlsplit(action)
+            if action_parts.scheme not in {"http", "https"} or not action_parts.hostname:
+                continue
+            action_query = urlencode(
+                [(key, "") for key, _value in parse_qsl(action_parts.query, keep_blank_values=True)]
+            )
+            safe_action = urlunsplit(
+                (action_parts.scheme, action_parts.netloc, action_parts.path or "/", action_query, "")
+            )
+        except ValueError:
+            continue
+        fields = []
+        for field in form.get("inputs") or []:
+            name = str(field.get("name") or "").strip()
+            if not name:
+                continue
+            fields.append(
+                {
+                    "name": name[:120],
+                    "type": str(field.get("type") or "text")[:40],
+                    "required": bool(field.get("required")),
+                    "autocomplete": str(field.get("autocomplete") or "")[:80],
+                }
+            )
+        forms.append(
+            {
+                "action": safe_action[:2000],
+                "method": str(form.get("method") or "GET").upper()[:16],
+                "fields": fields[:100],
+            }
+        )
     script_text = " ".join(page.scripts).lower()
     route_text = " ".join(link.get("href", "") for link in page.links).lower()
     body_text = " ".join(page.text).lower()
@@ -191,6 +227,7 @@ def fingerprint_page(
         "status": status,
         "kind": kind,
         "technologies": technologies,
+        "forms": forms,
         "auth_flows": flow,
         "login_detected": bool(flow),
         "observed_at": None,
@@ -203,11 +240,32 @@ def merge_profiles(profiles: list[dict[str, Any]]) -> dict[str, Any]:
     technologies: dict[str, dict[str, Any]] = {}
     auth_flows: dict[tuple[str, str], dict[str, Any]] = {}
     pages: list[dict[str, Any]] = []
+    forms: dict[tuple[str, str], dict[str, Any]] = {}
     for profile in profiles:
         if not isinstance(profile, dict):
             continue
         if profile.get("url"):
-            pages.append({"url": str(profile["url"])[:2000], "status": profile.get("status")})
+            pages.append(
+                {
+                    "url": str(profile["url"])[:2000],
+                    "status": profile.get("status"),
+                    "forms": profile.get("forms") if isinstance(profile.get("forms"), list) else [],
+                }
+            )
+        for form in profile.get("forms") or []:
+            if not isinstance(form, dict):
+                continue
+            action = str(form.get("action") or "")[:2000]
+            method = str(form.get("method") or "GET").upper()[:16]
+            if not action:
+                continue
+            key = (method, action)
+            existing = forms.setdefault(key, {"action": action, "method": method, "fields": []})
+            field_names = {item.get("name") for item in existing["fields"] if isinstance(item, dict)}
+            for field in form.get("fields") or []:
+                if isinstance(field, dict) and field.get("name") not in field_names and len(existing["fields"]) < 100:
+                    existing["fields"].append(field)
+                    field_names.add(field.get("name"))
         for item in profile.get("technologies") or []:
             name = str(item.get("name") or "").strip()
             if not name:
@@ -234,6 +292,7 @@ def merge_profiles(profiles: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "technologies": sorted(technologies.values(), key=lambda item: (-item["confidence"], item["name"])),
         "auth_flows": list(auth_flows.values()),
+        "forms": list(forms.values()),
         "login_detected": bool(auth_flows),
         "workflow_hints": workflow_hints,
         "pages_checked": pages,

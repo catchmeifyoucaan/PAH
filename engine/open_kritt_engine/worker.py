@@ -4,6 +4,7 @@ import logging
 import math
 import os
 import random
+import re
 import secrets
 import shutil
 import tempfile
@@ -63,6 +64,7 @@ from .provider_credentials import model_attempt_environment, provider_environmen
 from .queue import build_pending_jobs
 from .recon import RECON_DISCOVERY_VERSION, ReconCancelled, run_recon
 from .runtime_config import runtime_bool, runtime_config_path, runtime_int, runtime_value
+from .request_budget import RequestBudgetLedger
 from .scan_artifacts import (
     archive_directory_outputs,
     archive_workspace_outputs,
@@ -106,6 +108,7 @@ from .web_scope import (
     scope_state,
 )
 from .web_validators import redact_sensitive_text, redact_sensitive_url, validate_finding, validate_findings
+from .web_references import retrieve_disclosures
 from .workspace import (
     cleanup_job_workspace,
     cleanup_workspace,
@@ -252,6 +255,43 @@ def _campaign_execution_attempts(attempt_trace: list[dict[str, Any]]) -> list[di
         }
         for attempt in attempt_trace
     ]
+
+
+def _model_usage_totals(usage: Any) -> dict[str, int | float]:
+    """Extract provider-reported token and cost totals without estimating prices."""
+
+    if not isinstance(usage, dict):
+        return {}
+    sources = [usage]
+    for key in ("usage", "tokenUsage", "token_usage", "modelUsage", "model_usage", "total_token_usage"):
+        nested = usage.get(key)
+        if isinstance(nested, dict):
+            sources.append(nested)
+
+    def reported(keys: tuple[str, ...]) -> int | float | None:
+        values = []
+        for source in sources:
+            for key in keys:
+                value = source.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+                    values.append(value)
+        return max(values) if values else None
+
+    totals: dict[str, int | float] = {}
+    for target, keys in (
+        ("input_tokens", ("input_tokens", "inputTokens", "prompt_tokens", "promptTokens")),
+        ("output_tokens", ("output_tokens", "outputTokens", "completion_tokens", "completionTokens")),
+        ("total_tokens", ("total_tokens", "totalTokens")),
+    ):
+        amount = reported(keys)
+        if amount is not None:
+            totals[target] = int(amount)
+    if "total_tokens" not in totals and "input_tokens" in totals and "output_tokens" in totals:
+        totals["total_tokens"] = int(totals["input_tokens"]) + int(totals["output_tokens"])
+    cost = reported(("total_cost_usd",))
+    if cost is not None:
+        totals["provider_reported_cost_usd"] = float(cost)
+    return totals
 
 
 def _isolate_campaign_harness_home(task_env: dict[str, str], task_root: Path) -> None:
@@ -1719,7 +1759,7 @@ class Worker:
         if not profile:
             stop_case("blocked", "main_agent_test_identity_unavailable")
             return True
-        auth_headers = {} if anonymous_identity else self._profile_headers(profile, scan_id, url)
+        auth_headers = self._profile_headers(profile, scan_id, url)
         if not anonymous_identity and not auth_headers:
             stop_case("blocked", "main_agent_test_identity_session_unavailable")
             return True
@@ -2408,8 +2448,8 @@ class Worker:
                         return True
                     primary = profiles_by_label[required]
 
-            primary_headers = self._profile_headers(primary, int(scan["id"]), url) if primary else None
-            secondary_headers = self._profile_headers(secondary, int(scan["id"]), url) if secondary else None
+            primary_headers = self._profile_headers(primary or {}, int(scan["id"]), url)
+            secondary_headers = self._profile_headers(secondary or {}, int(scan["id"]), url)
             if (primary_headers or secondary_headers) and target.scheme.lower() != "https":
                 stop_case("blocked", "test_identity_credentials_require_https")
                 return True
@@ -3192,7 +3232,6 @@ class Worker:
 
     def _web_budget(self, policy: dict[str, Any], campaign: dict[str, Any]) -> dict[str, Any]:
         stored = campaign.get("budget") if isinstance(campaign.get("budget"), dict) else {}
-        del policy  # Scope enforcement is independent of campaign scheduling.
         configured = stored.get("concurrency") or os.getenv("ENGINE_WEB_SOLVER_CONCURRENCY", "2")
         try:
             concurrency = max(1, int(configured))
@@ -3200,15 +3239,113 @@ class Worker:
             concurrency = 2
         budget = default_budget({"concurrency": concurrency})
         try:
-            configured_time_budget = stored.get("time_budget_seconds") or os.getenv(
-                "ENGINE_WEB_TIME_BUDGET_SECONDS", "3600"
-            )
+            configured_time_budget = stored.get("time_budget_seconds")
+            if configured_time_budget is None:
+                configured_time_budget = policy.get("max_duration_seconds")
+            if configured_time_budget is None:
+                configured_time_budget = os.getenv("ENGINE_WEB_TIME_BUDGET_SECONDS", "0")
             time_budget_seconds = max(0, int(configured_time_budget or 0))
         except (TypeError, ValueError):
             time_budget_seconds = 0
         if time_budget_seconds:
             budget["time_budget_seconds"] = time_budget_seconds
+        max_requests = policy.get("max_total_requests")
+        if isinstance(max_requests, int) and not isinstance(max_requests, bool) and max_requests > 0:
+            budget["max_total_requests"] = max_requests
         return budget
+
+    def _request_ledger_path(self, scan_id: int) -> Path:
+        return Path(self.config.data_dir) / "request-budget-ledgers" / str(int(scan_id)) / "request-budget.sqlite"
+
+    def _web_request_budget_snapshot(self, scan_id: int, policy: dict[str, Any]) -> dict[str, Any]:
+        limit = policy.get("max_total_requests")
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            limit = None
+        ledger = RequestBudgetLedger(self._request_ledger_path(scan_id))
+        return ledger.snapshot(limit)
+
+    def _load_target_request_headers(self, scan_id: int) -> list[dict[str, Any]]:
+        """Load private operator headers without copying them into scan metadata."""
+
+        path = Path(self.config.data_dir) / "scan-request-headers" / f"{int(scan_id)}.json"
+        try:
+            metadata = path.stat()
+            if metadata.st_size > 16_384 or metadata.st_mode & 0o077:
+                return []
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, json.JSONDecodeError):
+            return []
+        if not isinstance(payload, list):
+            return []
+        forbidden = {
+            "authorization", "proxy-authorization", "cookie", "set-cookie", "host", "content-length",
+            "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer",
+        }
+        result: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in payload[:20]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            value = str(item.get("value") or "")
+            normalized = name.lower()
+            hosts = item.get("hosts") if isinstance(item.get("hosts"), list) else []
+            if (
+                not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}", name)
+                or normalized in forbidden
+                or normalized.startswith(("proxy-", "sec-"))
+                or normalized in seen
+                or not value
+                or len(value) > 4096
+                or any(ord(char) < 0x20 or ord(char) > 0x7e for char in value)
+            ):
+                continue
+            valid_hosts = []
+            for raw_host in hosts:
+                host = str(raw_host or "").strip().lower().rstrip(".")
+                root = host[2:] if host.startswith("*.") else host
+                if root and re.fullmatch(r"[a-z0-9.-]+", root) and ".." not in root:
+                    valid_hosts.append(host)
+            if not valid_hosts:
+                continue
+            seen.add(normalized)
+            result.append({"name": name, "value": value, "hosts": valid_hosts})
+        return result
+
+    def _target_request_headers_for_url(self, scan_id: int, url: str) -> dict[str, str]:
+        try:
+            target = urlsplit(str(url or ""))
+            host = (target.hostname or "").lower().rstrip(".")
+            if target.scheme.lower() != "https" or not host or target.username or target.password:
+                return {}
+        except ValueError:
+            return {}
+        headers: dict[str, str] = {}
+        for item in self._load_target_request_headers(scan_id):
+            for rule in item["hosts"]:
+                if host == rule or (rule.startswith("*.") and host != rule[2:] and host.endswith(f".{rule[2:]}")):
+                    headers[item["name"]] = item["value"]
+                    break
+        return headers
+
+    def _target_request_headers_by_host(self, scan_id: int, hosts: list[str]) -> dict[str, dict[str, str]]:
+        result: dict[str, dict[str, str]] = {}
+        candidates = {str(raw_host or "").strip().lower().rstrip(".") for raw_host in hosts}
+        for item in self._load_target_request_headers(scan_id):
+            candidates.update(str(host).strip().lower().rstrip(".") for host in item["hosts"])
+        for host in sorted(candidates):
+            if not host:
+                continue
+            if host.startswith("*."):
+                for item in self._load_target_request_headers(scan_id):
+                    if host in item["hosts"]:
+                        result.setdefault(host, {})[item["name"]] = item["value"]
+                continue
+            url_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+            headers = self._target_request_headers_for_url(scan_id, f"https://{url_host}/")
+            if headers:
+                result[host] = headers
+        return result
 
     def _finish_web_campaign(self, scan_id: int, state: str, reason: str | None) -> None:
         try:
@@ -3662,6 +3799,15 @@ class Worker:
 
         state = str(campaign.get("state") or "pending")
         if state in {"paused", "stopped", "completed"}:
+            return False
+        request_budget_snapshot = self._web_request_budget_snapshot(scan_id, policy)
+        if request_budget_snapshot.get("remaining") == 0:
+            with self.db.connect() as conn:
+                counters = dict(campaign.get("counters") or {})
+                counters["scope_request_budget"] = request_budget_snapshot
+                self.db.update_web_campaign(conn, scan_id, counters=counters)
+                conn.commit()
+            self._finish_web_campaign(scan_id, "paused", "request_budget")
             return False
         target_profile = self._verify_web_scan_evidence(scan_id, campaign)
         surface["target_profile"] = target_profile
@@ -4176,7 +4322,7 @@ class Worker:
                             conn.commit()
                         return {"solver_started": False, "model_calls": 0}
                     endpoint_url = str((task.get("input") or {}).get("url") or "")
-                    task_auth_headers = self._profile_headers(selected, scan_id, endpoint_url) if selected else None
+                    task_auth_headers = self._profile_headers(selected or {}, scan_id, endpoint_url)
                     controlled_object = controlled_object_for_task(
                         controlled_objects,
                         task,
@@ -4300,7 +4446,7 @@ class Worker:
                         )
                         task_env["KRITT_TASK_ID"] = str(int(task["id"]))
                         broker_profiles: dict[str, dict[str, Any]] = {}
-                        if task_origin and task_auth_headers:
+                        if task_origin and task_auth_headers and label != "none":
                             broker_profiles["primary"] = {
                                 "origin": task_origin,
                                 "headers": task_auth_headers,
@@ -4318,6 +4464,9 @@ class Worker:
                         broker_roles = sorted(broker_profiles)
                         if label == "none":
                             broker_roles = ["none"]
+                            target_headers = self._target_request_headers_for_url(scan_id, endpoint_url)
+                            if target_headers and task_origin:
+                                broker_profiles["none"] = {"origin": task_origin, "headers": target_headers}
                         # Every isolated task must use the auditable request
                         # broker. An empty profile map is valid and exposes only
                         # the unauthenticated `none` identity; without it the
@@ -4608,6 +4757,17 @@ class Worker:
                 )
             proxy.policy_path = scope_path
             proxy.log_path = scope_log_path
+            request_budget_snapshot = self._web_request_budget_snapshot(scan_id, scope_policy)
+            if request_budget_snapshot.get("remaining") == 0:
+                with self.db.connect() as conn:
+                    counters = dict(campaign.get("counters") or {})
+                    counters["scope_request_budget"] = request_budget_snapshot
+                    self.db.update_web_campaign(conn, scan_id, counters=counters)
+                    conn.commit()
+                self._finish_web_campaign(scan_id, "paused", "request_budget")
+                return False
+            if request_budget_snapshot.get("remaining") is not None:
+                request_budget = min(request_budget, int(request_budget_snapshot["remaining"]))
             task_env = dict(prepared.workspace.env)
             saved_env = self._apply_scope_proxy_env(task_env, proxy)
             aliases: dict[str, str] = {}
@@ -4647,6 +4807,17 @@ class Worker:
                         role_origins[origin] = headers
                 if role_origins:
                     origins_by_alias[alias] = role_origins
+            anonymous_origins: dict[str, dict[str, str]] = {}
+            for url in dict.fromkeys([*start_urls, *route_urls]):
+                headers = self._target_request_headers_for_url(scan_id, url)
+                if not headers:
+                    continue
+                try:
+                    anonymous_origins[auth_origin(url)] = headers
+                except AuthBrokerError:
+                    continue
+            if anonymous_origins:
+                origins_by_alias["none"] = anonymous_origins
             broker_profiles = {alias: {"origins": origins} for alias, origins in origins_by_alias.items()}
             docker_disabled = os.getenv("ENGINE_DISABLE_DOCKER", "").strip().lower() in {"1", "true", "yes", "on"}
             write_auth_broker_config(
@@ -4683,6 +4854,18 @@ class Worker:
             with self.db.connect() as conn:
                 indexed_artifacts = self.db.load_scan_artifacts(conn, scan_id)
                 conn.commit()
+            operator_goals = [str(goal) for goal in scope_policy.get("goals") or [] if str(goal).strip()][:20]
+            reference_profile = {
+                **target_profile,
+                "routes": surface.get("endpoints") or [],
+            }
+            disclosure_references = retrieve_disclosures(
+                data_dir=self.config.data_dir,
+                target_profile=reference_profile,
+                goals=operator_goals,
+                checkpoint=state.get("checkpoint") if isinstance(state.get("checkpoint"), dict) else {},
+                limit=8,
+            )
             artifact_paths = [
                 str(row.get("relative_path") or "") for row in indexed_artifacts if row.get("relative_path")
             ]
@@ -4695,6 +4878,8 @@ class Worker:
                 "hosts": surface.get("targets") or [],
                 "routes": surface.get("endpoints") or [],
                 "target_profile": target_profile,
+                "operator_goals": operator_goals,
+                "related_disclosures": disclosure_references,
                 "agent_checkpoint": state,
                 "agent_events": [
                     {
@@ -4729,6 +4914,8 @@ class Worker:
                 concurrency=max(1, int(budget.get("concurrency") or 1)),
                 turn=turn,
                 request_budget=request_budget,
+                operator_goals=operator_goals,
+                disclosure_references=disclosure_references,
             )
             schema = lead_agent_schema()
             prompt = harness_prompt(prompt, multi_output=False, schema=schema)
@@ -4795,6 +4982,24 @@ class Worker:
             if not self._web_agent_scan_running(scan_id):
                 return False
             outcome = normalize_agent_payload(result.payload)
+            reference_catalog = {
+                str(item.get("reference_id")): item
+                for item in disclosure_references
+                if isinstance(item, dict) and item.get("reference_id")
+            }
+            outcome["reference_ids"] = [
+                reference_id
+                for reference_id in outcome.get("reference_ids") or []
+                if reference_id in reference_catalog
+            ]
+            for candidate in outcome.get("findings") or []:
+                if isinstance(candidate, dict):
+                    candidate["reference_ids"] = [
+                        str(reference_id)
+                        for reference_id in candidate.get("reference_ids") or []
+                        if str(reference_id) in reference_catalog
+                    ]
+            cited_references = [reference_catalog[item] for item in outcome["reference_ids"]]
             codex_session_id = getattr(result, "codex_session_id", None) or session_id
             tool_activity = [
                 redact_web_evidence(item)
@@ -4850,6 +5055,9 @@ class Worker:
                         allow_auth_origin=proxy.allow_auth_origin,
                         action_decider=browser_action,
                         cancel_check=lambda: not self._web_agent_scan_running(scan_id),
+                        target_headers_by_host=self._target_request_headers_by_host(
+                            scan_id, [str(host) for host in hosts]
+                        ),
                     )
                     self._ingest_solver_endpoints(scan_id, browser_result.get("endpoints") or [], scope_policy)
                 except Exception as exc:
@@ -5026,6 +5234,8 @@ class Worker:
                         "delegation_results": branch_checkpoint,
                         "pending_delegations": pending_delegations,
                         "persisted_finding_ids": persisted_findings,
+                        "reference_ids": outcome.get("reference_ids") or [],
+                        "disclosure_references": cited_references,
                     },
                     "pending_delegations": pending_delegations,
                     "branch_results": [*(state.get("branch_results") or []), *branch_checkpoint][-200:],
@@ -5039,16 +5249,42 @@ class Worker:
                 or bool(pending_delegations)
                 or recon_running
             )
+            request_budget_snapshot = self._web_request_budget_snapshot(scan_id, scope_policy)
+            budget_exhausted = request_budget_snapshot.get("remaining") == 0
+            if budget_exhausted:
+                should_continue = False
+                state["status"] = "paused_request_budget"
             if time_budget_seconds and budget_window_seconds >= time_budget_seconds:
                 should_continue = False
                 state["status"] = "paused_time_budget"
             with self.db.connect() as conn:
                 campaign = self.db.lock_web_campaign(conn, scan_id)
                 counters = dict(campaign.get("counters") or {})
-                counters["model_calls"] = int(counters.get("model_calls") or 0) + len(attempt_trace)
+                branch_model_usage = [
+                    item.get("model_usage") for item in branch_results if isinstance(item.get("model_usage"), dict)
+                ]
+                usage_totals = _model_usage_totals(result.usage)
+                for branch_usage in branch_model_usage:
+                    for key, amount in branch_usage.items():
+                        if key == "provider_reported_cost_usd":
+                            usage_totals[key] = float(usage_totals.get(key) or 0) + float(amount)
+                        else:
+                            usage_totals[key] = int(usage_totals.get(key) or 0) + int(amount)
+                branch_model_calls = sum(len(item.get("attempts") or []) for item in branch_results)
+                counters["model_calls"] = int(counters.get("model_calls") or 0) + len(attempt_trace) + branch_model_calls
+                for key in ("input_tokens", "output_tokens", "total_tokens"):
+                    if key in usage_totals:
+                        counters[key] = int(counters.get(key) or 0) + int(usage_totals[key])
+                if "provider_reported_cost_usd" in usage_totals:
+                    counters["provider_reported_cost_usd"] = round(
+                        float(counters.get("provider_reported_cost_usd") or 0)
+                        + float(usage_totals["provider_reported_cost_usd"]),
+                        6,
+                    )
                 counters["agent_turns"] = int(counters.get("agent_turns") or 0) + 1
                 counters["requests"] = int(counters.get("requests") or 0) + len(allowed_requests)
                 counters["findings"] = int(counters.get("findings") or 0) + len(persisted_findings)
+                counters["scope_request_budget"] = request_budget_snapshot
                 campaign_fields = {"agent_state": state, "counters": counters, "phase": "attack"}
                 if should_continue and state.get("status") != "paused_time_budget":
                     campaign_fields.update({"state": "running", "stop_reason": None, "finished_at": None})
@@ -5060,6 +5296,15 @@ class Worker:
                         "running",
                         "paused",
                         error="Web hunt paused at the configured time budget; the lead-agent checkpoint is saved.",
+                    )
+                elif state.get("status") == "paused_request_budget":
+                    campaign_fields.update({"state": "paused", "phase": "paused", "stop_reason": "request_budget"})
+                    self.db.set_scan_status_if_current(
+                        conn,
+                        scan_id,
+                        "running",
+                        "paused",
+                        error="Web hunt paused at the configured total request budget; the lead-agent checkpoint is saved.",
                     )
                 else:
                     state["status"] = "completed"
@@ -5331,6 +5576,17 @@ class Worker:
                         headers = self._profile_headers(profile, scan_id, url)
                         if headers:
                             role_origins[origin] = headers
+                anonymous_origins: dict[str, dict[str, str]] = {}
+                for url in branch["urls"]:
+                    headers = self._target_request_headers_for_url(scan_id, url)
+                    if not headers:
+                        continue
+                    try:
+                        anonymous_origins[auth_origin(url)] = headers
+                    except AuthBrokerError:
+                        continue
+                if anonymous_origins:
+                    branch_broker_profiles["none"] = {"origins": anonymous_origins}
                 if branch["role"] != "none":
                     role_origins = branch_broker_profiles.get(branch["role"], {}).get("origins") or {}
                     branch_origins = {auth_origin(url) for url in branch["urls"]}
@@ -5383,6 +5639,16 @@ class Worker:
                     branch_env["KRITT_AUTH_BROKER_URL"] = f"http://127.0.0.1:{broker_server.port}/request"
 
                 branch_target = {"target_kind": scan.get("target_kind"), "target_spec": scan.get("target_spec") or {}}
+                branch_goals = [
+                    str(goal) for goal in scan_policy.get("goals") or [] if str(goal).strip()
+                ][:20]
+                branch_disclosures = retrieve_disclosures(
+                    data_dir=self.config.data_dir,
+                    target_profile={**target_profile, "routes": branch.get("urls") or []},
+                    goals=[str(branch.get("focus") or ""), *branch_goals],
+                    checkpoint={"summary": branch.get("evidence_basis"), "next_focus": branch.get("focus")},
+                    limit=4,
+                )
                 branch_prompt = lead_agent_prompt(
                     scan_id=scan_id,
                     target=branch_target,
@@ -5394,6 +5660,8 @@ class Worker:
                     identity_aliases=role_aliases,
                     concurrency=1,
                     turn=branch_attempt,
+                    operator_goals=branch_goals,
+                    disclosure_references=branch_disclosures,
                     request_budget=runtime_int(
                         "ENGINE_WEB_BRANCH_REQUESTS_PER_TURN",
                         30,
@@ -5451,6 +5719,23 @@ class Worker:
                     attempt_trace=trace,
                 )
                 output = normalize_agent_payload(result.payload)
+                branch_reference_catalog = {
+                    str(item.get("reference_id")): item
+                    for item in branch_disclosures
+                    if isinstance(item, dict) and item.get("reference_id")
+                }
+                output["reference_ids"] = [
+                    reference_id
+                    for reference_id in output.get("reference_ids") or []
+                    if reference_id in branch_reference_catalog
+                ]
+                for candidate in output.get("findings") or []:
+                    if isinstance(candidate, dict):
+                        candidate["reference_ids"] = [
+                            str(reference_id)
+                            for reference_id in candidate.get("reference_ids") or []
+                            if str(reference_id) in branch_reference_catalog
+                        ]
                 tool_activity = [
                     redact_web_evidence(item)
                     for item in extract_tool_activity(getattr(getattr(result, "output", None), "stdout", ""))
@@ -5503,6 +5788,9 @@ class Worker:
                         allow_auth_origin=proxy.allow_auth_origin,
                         action_decider=branch_action,
                         cancel_check=lambda: not self._web_agent_scan_running(scan_id),
+                        target_headers_by_host=self._target_request_headers_by_host(
+                            scan_id, [str(host) for host in hosts]
+                        ),
                     )
                     self._ingest_solver_endpoints(scan_id, browser_result.get("endpoints") or [], scan_policy)
                 self._ingest_solver_endpoints(scan_id, output.get("endpoints") or [], scan_policy)
@@ -5539,11 +5827,14 @@ class Worker:
                     "findings": output.get("findings") or [],
                     "finding_ids": finding_ids,
                     "route_outcomes": output.get("route_outcomes") or [],
+                    "reference_ids": output.get("reference_ids") or [],
+                    "disclosure_references": [branch_reference_catalog[item] for item in output["reference_ids"]],
                     "endpoints": output.get("endpoints") or [],
                     "request_events": events,
                     "tool_activity": tool_activity,
                     "browser_result": redact_web_evidence(browser_result or {}),
                     "attempts": _campaign_execution_attempts(trace),
+                    "model_usage": _model_usage_totals(result.usage),
                     "duration_ms": int((time.time() - started) * 1000),
                 }
                 return redact_web_evidence(branch_output)
@@ -5624,7 +5915,7 @@ class Worker:
                 finding["auth_profile"] = "none"
                 label = "none"
                 profile = None
-            auth_headers = self._profile_headers(profile, scan_id, url) if profile else None
+            auth_headers = self._profile_headers(profile or {}, scan_id, url)
             task = {
                 "id": scan_id,
                 "attempts": turn,
@@ -5838,8 +6129,10 @@ class Worker:
         # the associated identity ineligible for authenticated tasks.
         return self._load_web_auth_profiles(scan_id), target_profile
 
-    def _profile_headers(self, profile: dict[str, Any], scan_id: int, url: str) -> dict[str, str] | None:
-        headers = dict(profile.get("headers") or {})
+    def _profile_headers(self, profile: dict[str, Any] | None, scan_id: int, url: str) -> dict[str, str] | None:
+        headers = self._target_request_headers_for_url(scan_id, url)
+        profile = profile if isinstance(profile, dict) else {}
+        headers.update(profile.get("headers") or {})
         if str(profile.get("kind") or "") == "form" and url:
             headers.update(
                 session_headers_for_url(
@@ -7609,15 +7902,25 @@ class Worker:
 
                 request_guard = web_request_allowed
         try:
+            scan_id = int(scan.get("id") or 0)
+            ledger_path = self._request_ledger_path(scan_id) if scan_id else None
             proxy = ScopeProxyServer(
                 policy,
                 log_path=log_path or Path(prepared.repo_dir) / "evidence" / "scope.jsonl",
                 bind_host=os.getenv("ENGINE_SCOPE_PROXY_BIND", "0.0.0.0"),
                 request_guard=request_guard,
+                request_ledger_path=ledger_path,
             )
             proxy.start()
             proxy.policy_path = Path(prepared.repo_dir) / "SCOPE.json"
             proxy.log_path = Path(log_path) if log_path else Path(prepared.repo_dir) / "evidence" / "scope.jsonl"
+            if proxy.policy_path.is_file() and proxy.limiter.ledger is not None:
+                serialized_policy = dict(policy)
+                serialized_policy["request_ledger_path"] = "/scope/budget/request-budget.sqlite"
+                proxy.policy_path.write_text(
+                    json.dumps(serialized_policy, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                    encoding="utf-8",
+                )
         except OSError as exc:
             LOGGER.error("could not start scope proxy for scan %s: %s", scan.get("id"), exc)
             return None
@@ -7636,6 +7939,7 @@ class Worker:
             "KRITT_SCOPE_SIDECAR",
             "KRITT_SCOPE_POLICY",
             "KRITT_SCOPE_LOG",
+            "KRITT_SCOPE_BUDGET_LEDGER",
         )
         saved = {key: env[key] for key in keys if key in env}
         url = f"http://127.0.0.1:{proxy.port}"
@@ -7652,6 +7956,9 @@ class Worker:
                 "KRITT_SCOPE_SIDECAR": "1",
                 "KRITT_SCOPE_POLICY": str(Path(proxy.policy_path)) if getattr(proxy, "policy_path", None) else "",
                 "KRITT_SCOPE_LOG": str(proxy.log_path) if getattr(proxy, "log_path", None) else "",
+                "KRITT_SCOPE_BUDGET_LEDGER": str(
+                    proxy.limiter.ledger.path if proxy.limiter.ledger is not None else ""
+                ),
             }
         )
         return saved
@@ -7668,6 +7975,7 @@ class Worker:
             "KRITT_SCOPE_SIDECAR",
             "KRITT_SCOPE_POLICY",
             "KRITT_SCOPE_LOG",
+            "KRITT_SCOPE_BUDGET_LEDGER",
         ):
             if key in saved:
                 env[key] = saved[key]
@@ -8092,6 +8400,14 @@ class Worker:
                 phase_callback=persist_phase,
                 surface_callback=persist_surface,
                 cancel_check=cancel_check,
+                target_headers_by_host=self._target_request_headers_by_host(
+                    int(scan["id"]),
+                    [
+                        str(item.get("value") or "")
+                        for item in proxy.policy.get("hosts") or []
+                        if isinstance(item, dict)
+                    ],
+                ),
             )
             if browser_action is not None:
                 result.target_profile["browser_controller"] = dict(getattr(browser_action, "stats", {}))

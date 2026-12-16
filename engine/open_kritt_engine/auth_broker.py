@@ -627,10 +627,10 @@ class _BrokerHandler(BaseHTTPRequestHandler):
                 details=request_details,
             )
             raise AuthBrokerError("This follow-up requires its pinned configured test identity.")
-        if profile_name != "none":
+        profile = self.config.get("profiles", {}).get(profile_name)
+        if profile_name != "none" or isinstance(profile, dict):
             if urllib.parse.urlsplit(url).scheme.lower() != "https":
-                raise AuthBrokerError("Profile credentials are sent only over HTTPS.")
-            profile = self.config.get("profiles", {}).get(profile_name)
+                raise AuthBrokerError("Configured target headers and profile credentials are sent only over HTTPS.")
             if not isinstance(profile, dict):
                 raise AuthBrokerError("Credentials are available only for the task's exact origin.")
             origin_map = profile.get("origins") if isinstance(profile.get("origins"), dict) else None

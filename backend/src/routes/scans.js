@@ -16,6 +16,7 @@ import { loadReviewExport } from '../lib/reviewExport.js';
 import { SCAN_STATUSES, WEB_TARGET_KINDS, extractExtraKeys } from '../lib/constants.js';
 import { ensureWebWorkflow } from '../lib/webWorkflows.js';
 import { normalizeScopePolicy, scopeSummary } from '../lib/webScope.js';
+import { writePrivateJson } from '../lib/privateFiles.js';
 import { localRepoNames } from '../lib/localRepos.js';
 import { assertModelSelectionAvailable } from '../lib/modelSelection.js';
 import { lockWorkflowForScan } from '../lib/workflowLocks.js';
@@ -277,9 +278,10 @@ export async function patchScanIfPresent(tx, scanId, body, { assertAvailable, av
             ? campaign.agentState
             : {};
         const now = new Date().toISOString();
-        const updatedTargetProfile = reconRun?.state === 'running'
-          ? { ...targetProfile, recon_run: { ...reconRun, state: 'cancel_requested', cancel_requested_at: now } }
-          : targetProfile;
+        const updatedTargetProfile =
+          reconRun?.state === 'running'
+            ? { ...targetProfile, recon_run: { ...reconRun, state: 'cancel_requested', cancel_requested_at: now } }
+            : targetProfile;
         await tx.webCampaign.update({
           where: { scanId },
           data: {
@@ -358,7 +360,6 @@ export async function patchScanIfPresent(tx, scanId, body, { assertAvailable, av
                     agentState: {
                       ...campaign.agentState,
                       status: 'ready',
-                      budget_window_seconds: 0,
                     },
                   }
                 : {}),
@@ -902,7 +903,7 @@ router.post('/', async (req, res, next) => {
       // unioned with the stored array, so this also supports workflows saved before
       // the extra field existed. Every selected-config key must be supplied.
       const wfSteps = workflow.stepIds?.length
-        ? await tx.step.findMany({ where: { id: { in: workflow.stepIds } }, })
+        ? await tx.step.findMany({ where: { id: { in: workflow.stepIds } } })
         : [];
       const selectedPostScripts = queryPostScriptIds.map((id) => postScriptMap.get(id));
       if (workflow.name === 'pah-full-audit-v2-evaluation') {
@@ -993,6 +994,17 @@ router.post('/', async (req, res, next) => {
           extra: expectedExtra.length ? extra : null,
         },
       });
+      if (valid.targetRequestHeaders?.length) {
+        const dataRoot = process.env.OPEN_KRITT_ENGINE_DATA_DIR;
+        if (!dataRoot) {
+          throw new Error('The private scan data directory is required to store custom target request headers.');
+        }
+        await writePrivateJson(
+          path.join(path.resolve(dataRoot), 'scan-request-headers'),
+          `${scan.id}.json`,
+          valid.targetRequestHeaders
+        );
+      }
       if (valid.scopePolicy) {
         await tx.scanTarget.createMany({
           data: valid.scopePolicy.hosts.map((host) => ({
@@ -1316,10 +1328,15 @@ function serializeWebTask(task, rolesByLabel = new Map(), representativeStates =
   };
 }
 
-function serializeWebCampaign(campaign) {
+function serializeWebCampaign(campaign, scopePolicy = null) {
   if (!campaign) return null;
   const agent = campaign.agentState && typeof campaign.agentState === 'object' ? campaign.agentState : null;
   const checkpoint = agent?.checkpoint && typeof agent.checkpoint === 'object' ? agent.checkpoint : {};
+  const limit = Number.isInteger(scopePolicy?.max_total_requests) ? scopePolicy.max_total_requests : null;
+  const budgetSnapshot = campaign.counters?.scope_request_budget;
+  const used = Number.isInteger(budgetSnapshot?.used)
+    ? budgetSnapshot.used
+    : Math.max(0, Number(campaign.counters?.requests) || 0);
   return {
     id: campaign.id.toString(),
     phase: campaign.phase,
@@ -1327,6 +1344,12 @@ function serializeWebCampaign(campaign) {
     stopReason: campaign.stopReason,
     budget: campaign.budget ?? {},
     counters: campaign.counters ?? {},
+    requestBudget: {
+      limit,
+      used,
+      remaining: limit === null ? null : Math.max(0, limit - used),
+      unit: 'scoped budget units include proxy decisions and bounded DNS candidate lookups; HTTPS CONNECT tunnels may carry multiple HTTP requests',
+    },
     targetProfile: campaign.targetProfile ?? {},
     agentState: agent
       ? {
@@ -1346,19 +1369,23 @@ function serializeWebCampaign(campaign) {
               ? checkpoint.persisted_finding_ids.map(String).slice(0, 100)
               : [],
           },
-          routeDispositions: Object.entries(agent.route_dispositions || {}).slice(-100).map(([route, value]) => ({
-            route: String(route).slice(0, 1000),
-            status: String(value?.status || 'not_tested'),
-            summary: String(value?.summary || '').slice(0, 500),
-            turn: Math.max(0, Number(value?.turn) || 0),
-          })),
+          routeDispositions: Object.entries(agent.route_dispositions || {})
+            .slice(-100)
+            .map(([route, value]) => ({
+              route: String(route).slice(0, 1000),
+              status: String(value?.status || 'not_tested'),
+              summary: String(value?.summary || '').slice(0, 500),
+              turn: Math.max(0, Number(value?.turn) || 0),
+            })),
           pendingDelegations: Array.isArray(agent.pending_delegations)
             ? agent.pending_delegations.slice(0, 50).map((branch) => ({
                 branchId: String(branch?.branch_id || '').slice(0, 120),
                 focus: String(branch?.focus || '').slice(0, 1000),
                 role: String(branch?.role || 'none').slice(0, 100),
                 state: String(branch?.state || 'planned').slice(0, 40),
-                urls: Array.isArray(branch?.urls) ? branch.urls.map((url) => String(url).slice(0, 1000)).slice(0, 50) : [],
+                urls: Array.isArray(branch?.urls)
+                  ? branch.urls.map((url) => String(url).slice(0, 1000)).slice(0, 50)
+                  : [],
               }))
             : [],
           branchResults: Array.isArray(agent.branch_results)
@@ -1371,7 +1398,9 @@ function serializeWebCampaign(campaign) {
                 requestCount: Math.max(0, Number(branch?.request_count) || 0),
               }))
             : [],
-          blockers: Array.isArray(agent.blockers) ? agent.blockers.map((value) => String(value).slice(0, 500)).slice(-100) : [],
+          blockers: Array.isArray(agent.blockers)
+            ? agent.blockers.map((value) => String(value).slice(0, 500)).slice(-100)
+            : [],
         }
       : null,
     startedAt: campaign.startedAt,
@@ -1388,21 +1417,22 @@ export async function loadScanTasksResponse(scanId, client = prisma) {
   if ((scan.targetKind ?? 'repository') === 'repository') {
     return { status: 409, body: { error: 'Campaign tasks are only tracked for live web targets.' } };
   }
-  const [campaign, tasks, coverageRows, grouped, byClassState, groupedTaskRows, authProfiles, agentEvents] = await Promise.all([
-    client.webCampaign.findUnique({ where: { scanId: id } }),
-    client.webTask.findMany({ where: { scanId: id }, orderBy: [{ priority: 'desc' }, { id: 'asc' }] }),
-    client.webTask.findMany({
-      where: { scanId: id },
-      select: { state: true, vulnClass: true, input: true, result: true },
-    }),
-    client.webTask.groupBy({ by: ['state'], where: { scanId: id }, _count: { _all: true } }),
-    client.webTask.groupBy({ by: ['vulnClass', 'state'], where: { scanId: id }, _count: { _all: true } }),
-    client.webTask.findMany({ where: { scanId: id, state: 'grouped' }, select: { result: true } }),
-    client.scanAuthProfile.findMany({ where: { scanId: id }, select: { label: true, role: true } }),
-    typeof client.webAgentEvent?.findMany === 'function'
-      ? client.webAgentEvent.findMany({ where: { scanId: id }, orderBy: { id: 'desc' }, take: 120 })
-      : Promise.resolve([]),
-  ]);
+  const [campaign, tasks, coverageRows, grouped, byClassState, groupedTaskRows, authProfiles, agentEvents] =
+    await Promise.all([
+      client.webCampaign.findUnique({ where: { scanId: id } }),
+      client.webTask.findMany({ where: { scanId: id }, orderBy: [{ priority: 'desc' }, { id: 'asc' }] }),
+      client.webTask.findMany({
+        where: { scanId: id },
+        select: { state: true, vulnClass: true, input: true, result: true },
+      }),
+      client.webTask.groupBy({ by: ['state'], where: { scanId: id }, _count: { _all: true } }),
+      client.webTask.groupBy({ by: ['vulnClass', 'state'], where: { scanId: id }, _count: { _all: true } }),
+      client.webTask.findMany({ where: { scanId: id, state: 'grouped' }, select: { result: true } }),
+      client.scanAuthProfile.findMany({ where: { scanId: id }, select: { label: true, role: true } }),
+      typeof client.webAgentEvent?.findMany === 'function'
+        ? client.webAgentEvent.findMany({ where: { scanId: id }, orderBy: { id: 'desc' }, take: 120 })
+        : Promise.resolve([]),
+    ]);
   agentEvents.reverse();
   const representativeIds = [
     ...new Set(
@@ -1417,7 +1447,9 @@ export async function loadScanTasksResponse(scanId, client = prisma) {
     : [];
   const representativeStates = new Map(representatives.map((task) => [task.id.toString(), task.state]));
   const migratedTaskCount = grouped.find((row) => row.state === 'migrated')?._count._all || 0;
-  const counts = Object.fromEntries(grouped.filter((row) => row.state !== 'migrated').map((row) => [row.state, row._count._all]));
+  const counts = Object.fromEntries(
+    grouped.filter((row) => row.state !== 'migrated').map((row) => [row.state, row._count._all])
+  );
   const taskCount =
     Object.values(counts).reduce((total, count) => total + Number(count || 0), 0) - Number(counts.grouped || 0);
   const deepCounts = {};
@@ -1472,7 +1504,7 @@ export async function loadScanTasksResponse(scanId, client = prisma) {
     status: 200,
     body: {
       scanId: id.toString(),
-      campaign: serializeWebCampaign(campaign),
+      campaign: serializeWebCampaign(campaign, scan.scopePolicy),
       agentEvents: agentEvents.map((event) => ({
         id: event.id.toString(),
         branchId: event.branchId,
@@ -1586,6 +1618,100 @@ router.get('/:id/evidence', async (req, res, next) => {
       artifacts: artifacts.map((artifact) =>
         serializeEvidenceArtifact(artifact, byId.get(artifact.vulnerabilityId?.toString?.() ?? '') || null)
       ),
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// PATCH /api/scans/:id/budget — extend configured limits for a paused live-web scan.
+// Scope and host authorization remain frozen once execution starts.
+router.patch('/:id/budget', async (req, res, next) => {
+  try {
+    const id = BigInt(req.params.id);
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const allowedKeys = new Set(['max_total_requests', 'max_duration_seconds']);
+    const unknownKeys = Object.keys(body).filter((key) => !allowedKeys.has(key));
+    if (unknownKeys.length) {
+      throw new ValidationError([
+        { field: unknownKeys[0], message: 'Only request and duration limits can be extended after a scan starts.' },
+      ]);
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      await lockScanForMutation(tx, id);
+      const scan = await tx.scan.findUnique({ where: { id } });
+      if (!scan) return { kind: 'not-found' };
+      if ((scan.targetKind ?? 'repository') === 'repository') return { kind: 'not-web' };
+      if (scan.status !== 'paused') return { kind: 'not-paused', status: scan.status };
+
+      const scopePolicy =
+        scan.scopePolicy && typeof scan.scopePolicy === 'object' && !Array.isArray(scan.scopePolicy)
+          ? { ...scan.scopePolicy }
+          : {};
+      const changes = {};
+      if (Object.prototype.hasOwnProperty.call(body, 'max_total_requests')) {
+        const current = scopePolicy.max_total_requests;
+        const next = Number(body.max_total_requests);
+        if (!Number.isInteger(current) || !Number.isInteger(next) || next <= current || next > 10_000_000) {
+          throw new ValidationError([
+            {
+              field: 'max_total_requests',
+              message:
+                'The new request ceiling must be a whole number greater than the current finite ceiling, up to 10000000.',
+            },
+          ]);
+        }
+        scopePolicy.max_total_requests = next;
+        changes.max_total_requests = next;
+      }
+      if (Object.prototype.hasOwnProperty.call(body, 'max_duration_seconds')) {
+        const current = scopePolicy.max_duration_seconds;
+        const next = Number(body.max_duration_seconds);
+        const campaign = await tx.webCampaign.findUnique({ where: { scanId: id } });
+        const agentState = campaign?.agentState && typeof campaign.agentState === 'object' ? campaign.agentState : {};
+        const elapsed = Math.max(0, Number(agentState.budget_window_seconds) || 0);
+        if (
+          !Number.isInteger(current) ||
+          !Number.isInteger(next) ||
+          next <= Math.max(current, elapsed) ||
+          next > 2_592_000
+        ) {
+          throw new ValidationError([
+            {
+              field: 'max_duration_seconds',
+              message:
+                'The new duration ceiling must exceed the current finite ceiling and elapsed campaign time, up to 2592000 seconds.',
+            },
+          ]);
+        }
+        scopePolicy.max_duration_seconds = next;
+        changes.max_duration_seconds = next;
+        if (campaign) {
+          const budget = campaign.budget && typeof campaign.budget === 'object' ? { ...campaign.budget } : {};
+          budget.time_budget_seconds = next;
+          await tx.webCampaign.update({ where: { scanId: id }, data: { budget } });
+        }
+      }
+      if (!Object.keys(changes).length) {
+        throw new ValidationError([
+          { field: 'budget', message: 'Provide a higher finite request ceiling, duration ceiling, or both.' },
+        ]);
+      }
+      await tx.scan.update({ where: { id }, data: { scopePolicy } });
+      return { kind: 'updated', scopePolicy, changes };
+    });
+    if (result.kind === 'not-found') return res.status(404).json({ error: 'Scan not found.' });
+    if (result.kind === 'not-web')
+      return res.status(409).json({ error: 'Budget extensions are only supported for live web scans.' });
+    if (result.kind === 'not-paused') {
+      return res
+        .status(409)
+        .json({ error: `Only a paused scan can extend its budget; this scan is ${result.status}.` });
+    }
+    res.json({
+      scopePolicy: result.scopePolicy,
+      scopeSummary: scopeSummary(result.scopePolicy),
+      changes: result.changes,
     });
   } catch (e) {
     next(e);
@@ -1809,7 +1935,9 @@ router.put('/:id/auth-profiles', async (req, res, next) => {
           data: { status: 'pending', lastResumedAt: new Date() },
         });
         const targetProfile =
-          campaign?.targetProfile && typeof campaign.targetProfile === 'object' && !Array.isArray(campaign.targetProfile)
+          campaign?.targetProfile &&
+          typeof campaign.targetProfile === 'object' &&
+          !Array.isArray(campaign.targetProfile)
             ? campaign.targetProfile
             : {};
         await tx.webCampaign.update({
@@ -1957,6 +2085,20 @@ router.delete('/:id', async (req, res, next) => {
       } catch (cleanupError) {
         console.error(`[SCAN] Could not remove stop control for deleted Web2 scan ${id}:`, cleanupError);
       }
+    }
+    const dataRoot = process.env.OPEN_KRITT_ENGINE_DATA_DIR;
+    if (dataRoot) {
+      await rm(path.join(path.resolve(dataRoot), 'scan-request-headers', `${id}.json`), { force: true }).catch(
+        (cleanupError) => {
+          console.error(`[SCAN] Could not remove private request headers for deleted scan ${id}:`, cleanupError);
+        }
+      );
+      await rm(path.join(path.resolve(dataRoot), 'request-budget-ledgers', id.toString()), {
+        recursive: true,
+        force: true,
+      }).catch((cleanupError) => {
+        console.error(`[SCAN] Could not remove request budget ledger for deleted scan ${id}:`, cleanupError);
+      });
     }
     res.status(204).end();
   } catch (e) {

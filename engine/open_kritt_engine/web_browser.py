@@ -777,6 +777,7 @@ def _navigate_auth(
     allow_auth_origin: Callable[[str], bool] | None,
     auth_origins: set[str],
     target_headers: dict[str, str] | None = None,
+    target_headers_by_host: dict[str, dict[str, str]] | None = None,
 ):
     """Install a browser guard that only extends scope for auth navigation redirects."""
 
@@ -786,10 +787,20 @@ def _navigate_auth(
         state = scope_state(policy, host)
         decision = decide(policy, url=request.url, method=request.method)
         if decision.allowed and (host in hosts or state in {"visit_only", "auth_only"}):
-            if host in hosts and scope_state(policy, host) == "attackable" and target_headers:
-                headers = dict(request.headers)
-                headers.update(target_headers)
-                return route.continue_(headers=headers)
+            if (
+                host in hosts
+                and scope_state(policy, host) == "attackable"
+                and urlsplit(request.url).scheme.lower() == "https"
+            ):
+                extra_headers = dict((target_headers_by_host or {}).get(host) or {})
+                for pattern, pattern_headers in (target_headers_by_host or {}).items():
+                    if pattern.startswith("*.") and host != pattern[2:] and host.endswith(f".{pattern[2:]}"):
+                        extra_headers.update(pattern_headers or {})
+                extra_headers.update(target_headers or {})
+                if extra_headers:
+                    headers = dict(request.headers)
+                    headers.update(extra_headers)
+                    return route.continue_(headers=headers)
             return route.continue_()
         # Operator protections and method restrictions are authoritative even
         # during authentication. In particular, an auth redirect cannot turn
@@ -940,6 +951,7 @@ def discover_in_browser(
     action_decider: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     max_pages: int | None = None,
+    target_headers_by_host: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Render seed pages and follow auth flows without duplicating the route crawler."""
 
@@ -1069,6 +1081,7 @@ def discover_in_browser(
                         }
                         if profile
                         else None,
+                        target_headers_by_host=target_headers_by_host,
                     )
                     learned_headers: dict[str, dict[str, str]] = {}
 

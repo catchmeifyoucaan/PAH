@@ -1220,6 +1220,20 @@ export function ScanStatusPanel({ scan }) {
   const leadAgentEvents = Array.isArray(campaignProgress?.agentEvents) ? campaignProgress.agentEvents : [];
   const campaignTaskCount = campaignProgress?.deepTaskCount || 0;
   const targetProfile = campaignProgress?.campaign?.targetProfile || {};
+  const subdomainInventory = targetProfile.subdomain_candidate_inventory || {};
+  const subdomainCandidates = Array.isArray(targetProfile.subdomain_candidates)
+    ? targetProfile.subdomain_candidates
+    : [];
+  const campaignCounters = campaignProgress?.campaign?.counters || {};
+  const inputTokens = Number(campaignCounters.input_tokens) || 0;
+  const outputTokens = Number(campaignCounters.output_tokens) || 0;
+  const modelUsageLabel =
+    inputTokens + outputTokens > 0 ? `${inputTokens} input / ${outputTokens} output tokens` : 'token usage unavailable';
+  const reportedModelCost = campaignCounters.provider_reported_cost_usd;
+  const modelCostLabel =
+    reportedModelCost !== null && reportedModelCost !== undefined && Number.isFinite(Number(reportedModelCost))
+      ? `$${Number(campaignCounters.provider_reported_cost_usd).toFixed(4)} provider reported`
+      : 'provider cost unavailable';
   const reconTimeline = Array.isArray(targetProfile.recon_timeline) ? targetProfile.recon_timeline : [];
   const reconRun = targetProfile.recon_run || {};
   const policyBlockedCampaignTasks = deepCampaignCounts.blocked_by_policy || 0;
@@ -1237,16 +1251,16 @@ export function ScanStatusPanel({ scan }) {
   const campaignValue = leadAgentMode
     ? `${leadAgentState.status || campaignProgress?.campaign?.state || 'starting'} · turn ${leadAgentState.turn || 0}`
     : campaignTaskCount
-    ? `${campaignCompletedChecks}/${campaignTaskCount} campaign tasks with recorded outcomes`
-    : discoveryTaskCount
-      ? `Discovery ${discoveryAttempted}/${discoveryTaskCount}`
-      : campaignProgress?.campaign?.phase || 'mapping';
+      ? `${campaignCompletedChecks}/${campaignTaskCount} campaign tasks with recorded outcomes`
+      : discoveryTaskCount
+        ? `Discovery ${discoveryAttempted}/${discoveryTaskCount}`
+        : campaignProgress?.campaign?.phase || 'mapping';
   const campaignDetail = leadAgentMode
-    ? `${campaignProgress?.campaign?.counters?.requests || 0} scoped requests · ${campaignProgress?.campaign?.counters?.findings || 0} candidate findings · ${campaignProgress?.migratedTaskCount || 0} unfinished legacy rows archived · ${leadAgentEvents.length} recent audit events`
-    :
-    campaignTaskCount || discoveryTaskCount
+    ? `${campaignCounters.requests || 0} scoped requests · ${campaignCounters.findings || 0} candidate findings · ${campaignCounters.model_calls || 0} model calls · ${modelUsageLabel} · ${modelCostLabel} · ${campaignProgress?.migratedTaskCount || 0} unfinished legacy rows archived · ${leadAgentEvents.length} recent audit events`
+    : campaignTaskCount || discoveryTaskCount
       ? `${campaignNotTested} tasks pending, failed, skipped, or blocked · ${campaignRunning} running · ${deepCampaignCounts.no_signal || 0} tasks reported no finding · ${deepCampaignCounts.failed || 0} failed · ${policyBlockedCampaignTasks} policy blocked · ${groupedRouteCount} grouped routes lack individual outcomes · discovery ${discoveryAttempted}/${discoveryTaskCount} complete · ${campaignProgress?.campaign?.counters?.model_calls || 0} model calls`
       : '';
+  const scopedRequestBudget = campaignProgress?.campaign?.requestBudget;
   const activeJobs = summary.activeJobs || [];
   const completedSteps = summary.completedSteps || [];
   const recentErrors = summary.recentErrors || [];
@@ -1313,6 +1327,17 @@ export function ScanStatusPanel({ scan }) {
           {isWebTarget && campaignDetail && (
             <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-3)', marginTop: 6 }}>
               {campaignDetail}
+            </div>
+          )}
+          {isWebTarget && scopedRequestBudget?.limit !== null && scopedRequestBudget?.limit !== undefined && (
+            <div
+              className="mono"
+              title={scopedRequestBudget.unit}
+              style={{ fontSize: 10.5, color: 'var(--text-3)', marginTop: 5 }}
+            >
+              Scope budget: {scopedRequestBudget.used || 0}/{scopedRequestBudget.limit} units ·{' '}
+              {scopedRequestBudget.remaining || 0} remaining. Units include proxied requests and bounded DNS candidate
+              lookups; HTTPS CONNECT tunnels can carry multiple requests.
             </div>
           )}
           {isWebTarget && !leadAgentMode && campaignProgress?.routeCoverage && (
@@ -1423,9 +1448,21 @@ export function ScanStatusPanel({ scan }) {
               <summary className="mono" style={{ fontSize: 10.5, color: 'var(--text-2)', cursor: 'pointer' }}>
                 Hunt audit · {leadAgentEvents.length} recent events
               </summary>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 7, maxHeight: 300, overflowY: 'auto' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 5,
+                  marginTop: 7,
+                  maxHeight: 300,
+                  overflowY: 'auto',
+                }}
+              >
                 {[...leadAgentEvents].reverse().map((event) => (
-                  <div key={event.id} style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px' }}>
+                  <div
+                    key={event.id}
+                    style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px' }}
+                  >
                     <div className="mono" style={{ fontSize: 9.5, color: 'var(--text-3)' }}>
                       {event.type} · {event.state} · {event.branchId || 'lead'}
                     </div>
@@ -1440,11 +1477,28 @@ export function ScanStatusPanel({ scan }) {
               <summary className="mono" style={{ fontSize: 10.5, color: 'var(--text-2)', cursor: 'pointer' }}>
                 Route dispositions · {leadAgentState.routeDispositions.length} recent
               </summary>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 7, maxHeight: 260, overflowY: 'auto' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  marginTop: 7,
+                  maxHeight: 260,
+                  overflowY: 'auto',
+                }}
+              >
                 {[...leadAgentState.routeDispositions].reverse().map((route, index) => (
-                  <div key={`${route.turn}:${route.route}:${index}`} className="mono" style={{ fontSize: 9.5, lineHeight: 1.5 }}>
-                    <span style={{ color: route.status === 'tested' ? 'var(--run)' : 'var(--text-3)' }}>{route.status}</span>
-                    {' · '}{route.route}{route.summary ? ` · ${route.summary}` : ''}
+                  <div
+                    key={`${route.turn}:${route.route}:${index}`}
+                    className="mono"
+                    style={{ fontSize: 9.5, lineHeight: 1.5 }}
+                  >
+                    <span style={{ color: route.status === 'tested' ? 'var(--run)' : 'var(--text-3)' }}>
+                      {route.status}
+                    </span>
+                    {' · '}
+                    {route.route}
+                    {route.summary ? ` · ${route.summary}` : ''}
                   </div>
                 ))}
               </div>
@@ -1454,16 +1508,26 @@ export function ScanStatusPanel({ scan }) {
             <details style={{ marginTop: 7 }}>
               <summary className="mono" style={{ fontSize: 10.5, color: 'var(--text-2)', cursor: 'pointer' }}>
                 Delegated branches · {leadAgentState.branchResults.length} recorded
-                {(leadAgentState.pendingDelegations || []).length ? ` · ${leadAgentState.pendingDelegations.length} queued` : ''}
+                {(leadAgentState.pendingDelegations || []).length
+                  ? ` · ${leadAgentState.pendingDelegations.length} queued`
+                  : ''}
               </summary>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 7 }}>
                 {[...leadAgentState.branchResults].reverse().map((branch) => (
-                  <div key={branch.branchId} style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px' }}>
-                    <div className="mono" style={{ fontSize: 9.5, color: branch.state === 'completed' ? 'var(--run)' : 'var(--pend)' }}>
+                  <div
+                    key={branch.branchId}
+                    style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px' }}
+                  >
+                    <div
+                      className="mono"
+                      style={{ fontSize: 9.5, color: branch.state === 'completed' ? 'var(--run)' : 'var(--pend)' }}
+                    >
                       {branch.state} · {branch.branchId} · {branch.requestCount || 0} requests
                     </div>
                     <div style={{ marginTop: 3, fontSize: 11 }}>{branch.focus}</div>
-                    {branch.summary && <div style={{ marginTop: 2, color: 'var(--text-3)', fontSize: 10.5 }}>{branch.summary}</div>}
+                    {branch.summary && (
+                      <div style={{ marginTop: 2, color: 'var(--text-3)', fontSize: 10.5 }}>{branch.summary}</div>
+                    )}
                   </div>
                 ))}
                 {(leadAgentState.pendingDelegations || []).map((branch) => (
@@ -1781,6 +1845,69 @@ export function ScanStatusPanel({ scan }) {
                 </>
               )}
             </div>
+          )}
+          {subdomainCandidates.length > 0 && (
+            <details style={{ marginTop: 7 }}>
+              <summary className="mono" style={{ fontSize: 10.5, color: 'var(--text-2)', cursor: 'pointer' }}>
+                Wildcard subdomain candidates · {subdomainInventory.candidate_count ?? subdomainCandidates.length}{' '}
+                generated · {subdomainInventory.distinct_services || 0} distinct services · cap{' '}
+                {subdomainInventory.generation_limit || 'default'} · {subdomainInventory.wordlist?.valid_labels || 0}{' '}
+                local labels ({subdomainInventory.wordlist?.state || 'unknown'})
+              </summary>
+              <div className="mono" style={{ marginTop: 5, maxHeight: 220, overflowY: 'auto', fontSize: 9.5 }}>
+                {subdomainCandidates.map((candidate) => (
+                  <div
+                    key={`${candidate.host}:${candidate.source}`}
+                    style={{ padding: '3px 0', overflowWrap: 'anywhere' }}
+                  >
+                    <span style={{ color: candidate.state === 'distinct_service' ? 'var(--run)' : 'var(--text-2)' }}>
+                      {candidate.state || 'unknown'}
+                    </span>{' '}
+                    {candidate.host}
+                    {candidate.source ? ` · ${candidate.source}` : ''}
+                    {candidate.reason ? ` · ${candidate.reason}` : ''}
+                  </div>
+                ))}
+                {subdomainCandidates.length < Number(subdomainInventory.candidate_count || 0) && (
+                  <div style={{ color: 'var(--text-3)', marginTop: 4 }}>
+                    Showing {subdomainCandidates.length} of {subdomainInventory.candidate_count} candidates. The
+                    complete list is in {subdomainInventory.candidate_artifact || 'the recon artifact'}.
+                  </div>
+                )}
+                {subdomainInventory.budget && (
+                  <div style={{ color: 'var(--text-3)', marginTop: 4 }}>
+                    Probe budget: {subdomainInventory.budget.state || 'unknown'} ·{' '}
+                    {subdomainInventory.dns_reserved_names || 0} DNS reservations ·{' '}
+                    {subdomainInventory.http_probed_candidates || 0} HTTP-probed hosts
+                    {subdomainInventory.budget.reason ? ` · ${subdomainInventory.budget.reason}` : ''}
+                  </div>
+                )}
+                <div style={{ color: 'var(--text-3)', marginTop: 4 }}>
+                  Guessed names and certificate names remain candidates until scoped DNS, TLS, and HTTP evidence
+                  supports a distinct service.
+                </div>
+              </div>
+            </details>
+          )}
+          {(targetProfile.certificate_name_candidates || []).length > 0 && (
+            <details style={{ marginTop: 5 }}>
+              <summary className="mono" style={{ fontSize: 10.5, color: 'var(--text-2)', cursor: 'pointer' }}>
+                Certificate DNS names · {targetProfile.certificate_name_candidates.length} observed
+              </summary>
+              <div className="mono" style={{ marginTop: 5, maxHeight: 150, overflowY: 'auto', fontSize: 9.5 }}>
+                {targetProfile.certificate_name_candidates.map((candidate) => (
+                  <div
+                    key={`${candidate.name}:${(candidate.observed_on || []).join(',')}`}
+                    style={{ padding: '2px 0', overflowWrap: 'anywhere' }}
+                  >
+                    {candidate.state} · {candidate.name}
+                    {(candidate.observed_on || []).length
+                      ? ` · observed on ${(candidate.observed_on || []).join(', ')}`
+                      : ''}
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
           {(targetProfile.auth_results || []).length > 0 && (
             <div style={{ marginTop: 7, fontSize: 11 }}>
@@ -2557,6 +2684,9 @@ function ScanSurfacePanel({ scan }) {
   const editable = ['pending', 'queued'].includes(scan.status);
   const [savingHost, setSavingHost] = useState(null);
   const [saveError, setSaveError] = useState(null);
+  const [budgetDraft, setBudgetDraft] = useState({ requests: '', minutes: '' });
+  const [savingBudget, setSavingBudget] = useState(false);
+  const [budgetError, setBudgetError] = useState(null);
   const [editingAuth, setEditingAuth] = useState(false);
   const [authDraft, setAuthDraft] = useState([]);
   const [savingAuth, setSavingAuth] = useState(false);
@@ -2569,6 +2699,14 @@ function ScanSurfacePanel({ scan }) {
     { pollMs: 5000 }
   );
   const investigationGraph = useMemo(() => buildWebInvestigationGraph(data?.surface || {}, data?.tasks || {}), [data]);
+  const currentMaxTotalRequests = data?.surface?.scopePolicy?.max_total_requests;
+  const currentMaxDurationSeconds = data?.surface?.scopePolicy?.max_duration_seconds;
+  useEffect(() => {
+    setBudgetDraft({
+      requests: Number.isInteger(currentMaxTotalRequests) ? String(currentMaxTotalRequests) : '',
+      minutes: Number.isInteger(currentMaxDurationSeconds) ? String(Math.ceil(currentMaxDurationSeconds / 60)) : '',
+    });
+  }, [currentMaxTotalRequests, currentMaxDurationSeconds]);
   const editableAuth =
     editable ||
     scan.status === 'paused' ||
@@ -2632,6 +2770,38 @@ function ScanSurfacePanel({ scan }) {
     }
   };
 
+  const saveBudgetExtension = async () => {
+    if (!data || savingBudget) return;
+    const policy = data.surface.scopePolicy || {};
+    const changes = {};
+    const requestLimit = Number(budgetDraft.requests);
+    const durationSeconds = Number(budgetDraft.minutes) * 60;
+    if (budgetDraft.requests.trim() && Number.isInteger(requestLimit) && requestLimit > policy.max_total_requests) {
+      changes.max_total_requests = requestLimit;
+    }
+    if (
+      budgetDraft.minutes.trim() &&
+      Number.isInteger(durationSeconds) &&
+      durationSeconds > policy.max_duration_seconds
+    ) {
+      changes.max_duration_seconds = durationSeconds;
+    }
+    if (!Object.keys(changes).length) {
+      setBudgetError('Enter a higher request limit or duration to extend this paused scan.');
+      return;
+    }
+    setSavingBudget(true);
+    setBudgetError(null);
+    try {
+      const updated = await api.updateScanBudget(scan.id, changes);
+      setData((prev) => (prev ? { ...prev, surface: { ...prev.surface, scopePolicy: updated.scopePolicy } } : prev));
+    } catch (e) {
+      setBudgetError(e.message);
+    } finally {
+      setSavingBudget(false);
+    }
+  };
+
   if (loading && !data) {
     return (
       <div style={{ marginBottom: 24 }}>
@@ -2689,6 +2859,54 @@ function ScanSurfacePanel({ scan }) {
       </div>
 
       {saveError && <div style={{ marginTop: 10, fontSize: 12, color: 'var(--fail)' }}>{saveError}</div>}
+
+      {scan.status === 'paused' &&
+        (Number.isInteger(data.surface.scopePolicy?.max_total_requests) ||
+          Number.isInteger(data.surface.scopePolicy?.max_duration_seconds)) && (
+          <div style={{ marginTop: 12, padding: '10px 11px', border: '1px solid var(--border)', borderRadius: 8 }}>
+            <div className="mono" style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase' }}>
+              Extend paused scan budget
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'end', gap: 9, marginTop: 8 }}>
+              {Number.isInteger(data.surface.scopePolicy?.max_total_requests) && (
+                <label style={{ display: 'grid', gap: 4, fontSize: 10.5, color: 'var(--text-3)' }}>
+                  Total request ceiling
+                  <input
+                    type="number"
+                    min={data.surface.scopePolicy.max_total_requests + 1}
+                    max={10000000}
+                    value={budgetDraft.requests}
+                    onChange={(event) => setBudgetDraft((prev) => ({ ...prev, requests: event.target.value }))}
+                    disabled={savingBudget}
+                    style={{ width: 150 }}
+                  />
+                </label>
+              )}
+              {Number.isInteger(data.surface.scopePolicy?.max_duration_seconds) && (
+                <label style={{ display: 'grid', gap: 4, fontSize: 10.5, color: 'var(--text-3)' }}>
+                  Total duration ceiling (minutes)
+                  <input
+                    type="number"
+                    min={Math.ceil(data.surface.scopePolicy.max_duration_seconds / 60) + 1}
+                    max={43200}
+                    value={budgetDraft.minutes}
+                    onChange={(event) => setBudgetDraft((prev) => ({ ...prev, minutes: event.target.value }))}
+                    disabled={savingBudget}
+                    style={{ width: 150 }}
+                  />
+                </label>
+              )}
+              <Button style={{ height: 31 }} disabled={savingBudget} onClick={saveBudgetExtension}>
+                {savingBudget ? 'Saving…' : 'Save extension'}
+              </Button>
+            </div>
+            {budgetError && <div style={{ marginTop: 7, fontSize: 11, color: 'var(--fail)' }}>{budgetError}</div>}
+            <div style={{ marginTop: 7, fontSize: 10.5, color: 'var(--text-3)' }}>
+              This raises only the configured ceiling. Scope stays frozen; use Resume after saving to continue from the
+              checkpoint.
+            </div>
+          </div>
+        )}
 
       {targets.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
@@ -2813,8 +3031,8 @@ function ScanSurfacePanel({ scan }) {
               <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 5 }}>
                 A ready profile means its credential file can be loaded; a browser login must also be confirmed before
                 that identity is used. If login discovery or authentication fails, identity-scoped actions remain
-                blocked while the lead agent continues unauthenticated work. Saving updated profiles on a partial
-                result resumes the scan.
+                blocked while the lead agent continues unauthenticated work. Saving updated profiles on a partial result
+                resumes the scan.
               </div>
             )}
           </>

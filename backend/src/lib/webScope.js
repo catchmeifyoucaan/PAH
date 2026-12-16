@@ -14,6 +14,9 @@ export const DEFAULT_SCOPE_POLICY = Object.freeze({
   protected_urls: [],
   rate_limit_rps: 5,
   max_recon_pages: 250,
+  max_total_requests: null,
+  max_duration_seconds: null,
+  goals: [],
   allow_private: false,
   allow_destructive: false,
 });
@@ -101,7 +104,8 @@ export function normalizeScopePolicy(input, { entries = [], startUrls = [] } = {
 
   for (const item of submittedHosts) {
     if (typeof item === 'string') addHost(item, 'attackable', 'manual');
-    else if (item && typeof item === 'object') addHost(item.value ?? item.host, item.state ?? 'attackable', item.source);
+    else if (item && typeof item === 'object')
+      addHost(item.value ?? item.host, item.state ?? 'attackable', item.source);
   }
   if (!submittedHosts.length) {
     for (const host of derived) addHost(host, 'attackable', 'uploaded');
@@ -125,12 +129,41 @@ export function normalizeScopePolicy(input, { entries = [], startUrls = [] } = {
   if (reconPages !== undefined && !Number.isInteger(reconPages)) {
     errors.push({ field: 'max_recon_pages', message: 'max_recon_pages must be a whole number.' });
   }
-  const allowPrivate = booleanValue(body.allow_private ?? body.allowPrivate, 'allow_private', errors);
-  const allowDestructive = booleanValue(
-    body.allow_destructive ?? body.allowDestructive,
-    'allow_destructive',
+  const requestBudget = clampNumber(
+    body.max_total_requests ?? body.maxTotalRequests,
+    'max_total_requests',
+    1,
+    10_000_000,
     errors
   );
+  if (requestBudget !== undefined && !Number.isInteger(requestBudget)) {
+    errors.push({ field: 'max_total_requests', message: 'max_total_requests must be a whole number.' });
+  }
+  const duration = clampNumber(
+    body.max_duration_seconds ?? body.maxDurationSeconds,
+    'max_duration_seconds',
+    60,
+    2_592_000,
+    errors
+  );
+  if (duration !== undefined && !Number.isInteger(duration)) {
+    errors.push({ field: 'max_duration_seconds', message: 'max_duration_seconds must be a whole number.' });
+  }
+  const rawGoals = body.goals ?? body.web_goals ?? body.webGoals;
+  const goals = (Array.isArray(rawGoals) ? rawGoals : typeof rawGoals === 'string' ? rawGoals.split(/\r?\n/) : [])
+    .map((value) =>
+      String(value ?? '')
+        .trim()
+        .slice(0, 500)
+    )
+    .filter(Boolean)
+    .filter((value, index, all) => all.indexOf(value) === index)
+    .slice(0, 20);
+  if (Array.isArray(rawGoals) && rawGoals.length > 20) {
+    errors.push({ field: 'goals', message: 'Provide at most 20 scan goals.' });
+  }
+  const allowPrivate = booleanValue(body.allow_private ?? body.allowPrivate, 'allow_private', errors);
+  const allowDestructive = booleanValue(body.allow_destructive ?? body.allowDestructive, 'allow_destructive', errors);
 
   const policy = {
     mode,
@@ -138,10 +171,13 @@ export function normalizeScopePolicy(input, { entries = [], startUrls = [] } = {
     hosts,
     protected_urls: protectedUrls,
     rate_limit_rps: rateLimit ?? DEFAULT_SCOPE_POLICY.rate_limit_rps,
-    max_recon_pages: reconPages !== undefined && Number.isInteger(reconPages) ? reconPages : DEFAULT_SCOPE_POLICY.max_recon_pages,
+    max_recon_pages:
+      reconPages !== undefined && Number.isInteger(reconPages) ? reconPages : DEFAULT_SCOPE_POLICY.max_recon_pages,
+    max_total_requests: requestBudget !== undefined && Number.isInteger(requestBudget) ? requestBudget : null,
+    max_duration_seconds: duration !== undefined && Number.isInteger(duration) ? duration : null,
+    goals,
     allow_private: allowPrivate ?? DEFAULT_SCOPE_POLICY.allow_private,
-    allow_destructive:
-      (allowDestructive ?? DEFAULT_SCOPE_POLICY.allow_destructive) || mode === 'permissive',
+    allow_destructive: (allowDestructive ?? DEFAULT_SCOPE_POLICY.allow_destructive) || mode === 'permissive',
   };
   return { policy, errors };
 }
@@ -187,6 +223,9 @@ export function scopeSummary(policy) {
     protected_urls: Array.isArray(policy?.protected_urls) ? policy.protected_urls.length : 0,
     rate_limit_rps: policy?.rate_limit_rps ?? DEFAULT_SCOPE_POLICY.rate_limit_rps,
     max_recon_pages: policy?.max_recon_pages ?? DEFAULT_SCOPE_POLICY.max_recon_pages,
+    max_total_requests: Number.isInteger(policy?.max_total_requests) ? policy.max_total_requests : null,
+    max_duration_seconds: Number.isInteger(policy?.max_duration_seconds) ? policy.max_duration_seconds : null,
+    goals: Array.isArray(policy?.goals) ? policy.goals.length : 0,
     allow_private: policy?.allow_private ?? false,
     allow_destructive: policy?.allow_destructive ?? false,
   };

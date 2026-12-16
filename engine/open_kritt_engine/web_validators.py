@@ -274,12 +274,51 @@ def _with_auth_headers(
     return authenticated
 
 
-def _browser_xss(url: str, proxy_url: str | None = None) -> bool | None:
+def _install_origin_headers(page, target_url: str, headers: dict[str, str] | None) -> None:
+    if not headers:
+        return
+    try:
+        target = urllib.parse.urlsplit(target_url)
+        target_port = target.port or (443 if target.scheme.lower() == "https" else 80)
+        target_origin = (target.scheme.lower(), (target.hostname or "").lower(), target_port)
+    except ValueError:
+        return
+    safe_headers = {
+        str(name): str(value)
+        for name, value in headers.items()
+        if re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}", str(name))
+        and "\r" not in str(value)
+        and "\n" not in str(value)
+    }
+    if not safe_headers:
+        return
+
+    def apply(route):
+        request = route.request
+        try:
+            parts = urllib.parse.urlsplit(request.url)
+            port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+            origin = (parts.scheme.lower(), (parts.hostname or "").lower(), port)
+        except ValueError:
+            origin = None
+        if origin == target_origin:
+            merged = dict(request.headers)
+            merged.update(safe_headers)
+            return route.continue_(headers=merged)
+        return route.continue_()
+
+    page.route("**/*", apply)
+
+
+def _browser_xss(
+    url: str,
+    proxy_url: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> bool | None:
     """Execute a reflected payload in headless Chromium when Playwright exists."""
 
     if not proxy_url:
         return None
-
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -289,9 +328,38 @@ def _browser_xss(url: str, proxy_url: str | None = None) -> bool | None:
             browser = playwright.chromium.launch(headless=True, proxy={"server": proxy_url})
             try:
                 page = browser.new_page()
+                _install_origin_headers(page, url, headers)
                 page.goto(url, wait_until="load", timeout=15_000)
                 page.wait_for_timeout(750)
                 return bool(page.evaluate("window.__kritt_xss === 1"))
+            finally:
+                browser.close()
+    except Exception:
+        return None
+
+
+def _browser_html_injection(
+    url: str,
+    tag_name: str,
+    proxy_url: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> bool | None:
+    """Check whether a harmless custom-element probe becomes a DOM element."""
+
+    if not proxy_url or not re.fullmatch(r"[a-z][a-z0-9-]{2,80}", tag_name):
+        return None
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return None
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True, proxy={"server": proxy_url})
+            try:
+                page = browser.new_page()
+                _install_origin_headers(page, url, headers)
+                page.goto(url, wait_until="load", timeout=15_000)
+                return bool(page.locator(tag_name).count())
             finally:
                 browser.close()
     except Exception:
@@ -314,6 +382,7 @@ def validate_finding(
     proxy_url: str | None = None,
     oast: Any | None = None,
     browser: Callable[[str], bool | None] | None = None,
+    html_browser: Callable[[str, str], bool | None] | None = None,
     auth_headers: dict[str, str] | None = None,
     secondary_auth_headers: dict[str, str] | None = None,
     controlled_object: dict[str, Any] | None = None,
@@ -361,8 +430,13 @@ def validate_finding(
     if vuln_class == "open_redirect":
         return _validate_open_redirect(url, parameter, _with_auth_headers(safe_fetch, auth_headers))
     if vuln_class == "xss":
-        browser_check = browser or (lambda target: _browser_xss(target, proxy_url=proxy_url))
-        return _validate_xss(url, parameter, _with_auth_headers(safe_fetch, auth_headers), browser_check)
+        browser_check = browser or (
+            lambda target: _browser_xss(target, proxy_url=proxy_url, headers=auth_headers)
+        )
+        html_check = html_browser or (
+            lambda target, tag: _browser_html_injection(target, tag, proxy_url=proxy_url, headers=auth_headers)
+        )
+        return _validate_xss(url, parameter, _with_auth_headers(safe_fetch, auth_headers), browser_check, html_check)
     if vuln_class == "sqli":
         return _validate_boolean_differential(url, parameter, _with_auth_headers(safe_fetch, auth_headers))
     if vuln_class == "path_traversal":
@@ -426,39 +500,101 @@ def _validate_xss(
     parameter: str,
     fetch: Callable[..., dict[str, Any]],
     browser: Callable[[str], bool | None],
+    html_browser: Callable[[str, str], bool | None] | None = None,
 ) -> ValidationOutcome:
     marker = _marker("krittxss")
-    probe_payload = f"<kritt-{marker}>"
-    target = _with_param(url, parameter, probe_payload)
-    if not target:
-        return ValidationOutcome("inconclusive", "unverified", "could not build a reflection probe")
-    response = fetch(target, method="GET", follow=True)
-    record = _record(target, response)
-    body = str(response.get("body") or "")
-    if probe_payload not in body:
-        return ValidationOutcome("rejected", "unverified", "payload was not reflected verbatim", [record])
+    records: list[dict[str, Any]] = []
+
+    def content_type(response: dict[str, Any]) -> str:
+        return next(
+            (str(value).split(";", 1)[0].strip().lower() for key, value in (response.get("headers") or {}).items()
+             if str(key).lower() == "content-type"),
+            "",
+        )
+
+    baseline = fetch(url, method="GET", follow=True)
+    records.append(_record(url, baseline))
+    if int(baseline.get("status") or 0) <= 0:
+        return ValidationOutcome("inconclusive", "unverified", "baseline request did not complete", records)
+    if content_type(baseline) not in {"text/html", "application/xhtml+xml"}:
+        return ValidationOutcome(
+            "rejected",
+            "unverified",
+            f"response content type is {content_type(baseline) or 'unknown'}; no HTML probe was sent",
+            records,
+            {"type": "content_type_gate", "html_probe_sent": False},
+        )
+
+    reflection = _with_param(url, parameter, marker)
+    if not reflection:
+        return ValidationOutcome("inconclusive", "unverified", "could not build a reflection probe", records)
+    reflected = fetch(reflection, method="GET", follow=True)
+    records.append(_record(reflection, reflected))
+    if content_type(reflected) not in {"text/html", "application/xhtml+xml"}:
+        return ValidationOutcome(
+            "inconclusive", "unverified", "reflection response changed to a non-HTML content type", records
+        )
+    if marker not in str(reflected.get("body") or ""):
+        return ValidationOutcome("rejected", "unverified", "harmless marker was not reflected", records)
+
+    tag_name = f"kritt-{marker}"
+    html_payload = f"<{tag_name}>{marker}</{tag_name}>"
+    html_target = _with_param(url, parameter, html_payload)
+    if not html_target:
+        return ValidationOutcome("inconclusive", "unverified", "could not build the HTML interpretation probe", records)
+    html_response = fetch(html_target, method="GET", follow=True)
+    records.append(_record(html_target, html_response))
+    if content_type(html_response) not in {"text/html", "application/xhtml+xml"}:
+        return ValidationOutcome("inconclusive", "unverified", "HTML probe response changed to a non-HTML content type", records)
+    if marker not in str(html_response.get("body") or ""):
+        return ValidationOutcome("rejected", "unverified", "plain HTML marker was not reflected", records)
+
+    interpreted = html_browser(html_target, tag_name) if html_browser is not None else None
+    if interpreted is None:
+        return ValidationOutcome(
+            "inconclusive",
+            "unverified",
+            "HTML reflection was observed, but a browser DOM check is unavailable",
+            records,
+            {"type": "html_reflection", "dom_interpretation": "not_evaluated"},
+        )
+    if interpreted is not True:
+        return ValidationOutcome(
+            "rejected",
+            "unverified",
+            "reflected markup did not become an HTML element in Chromium",
+            records,
+            {"type": "html_reflection", "dom_interpretation": "text_or_encoded"},
+        )
 
     executable = _with_param(url, parameter, '<img src=x onerror="window.__kritt_xss=1">')
-    if executable:
-        executed = browser(executable)
-        if executed is True:
-            return ValidationOutcome(
-                "confirmed",
-                "confirmed",
-                "payload executed in headless Chromium",
-                [record],
-                {
-                    "type": "browser_execution",
-                    "confirmed": True,
-                    "browser": "chromium",
-                    "execution_marker": "window.__kritt_xss === 1",
-                },
-            )
+    if not executable:
+        return ValidationOutcome("inconclusive", "unverified", "could not build the execution probe", records)
+    execution_response = fetch(executable, method="GET", follow=True)
+    records.append(_record(executable, execution_response))
+    if content_type(execution_response) not in {"text/html", "application/xhtml+xml"}:
+        return ValidationOutcome("inconclusive", "unverified", "execution response changed to a non-HTML content type", records)
+    executed = browser(executable)
+    if executed is True:
+        return ValidationOutcome(
+            "confirmed",
+            "confirmed",
+            "context-fit event handler executed in headless Chromium after HTML interpretation was confirmed",
+            records,
+            {
+                "type": "browser_execution",
+                "confirmed": True,
+                "browser": "chromium",
+                "execution_marker": "window.__kritt_xss === 1",
+                "stages": ["html_content_type", "harmless_reflection", "html_dom_interpretation", "event_handler_execution"],
+            },
+        )
     return ValidationOutcome(
         "signal",
         "signal",
-        "payload is reflected verbatim; browser execution is not verified",
-        [record],
+        "reflected input became HTML, but browser execution was not confirmed",
+        records,
+        {"type": "html_reflection", "dom_interpretation": "confirmed", "execution": "not_confirmed"},
     )
 
 
