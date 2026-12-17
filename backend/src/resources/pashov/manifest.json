@@ -1,0 +1,10 @@
+{
+  "repository": "pashov/skills",
+  "revision": "0e3ab7236a2ec2335156d329635d9964e33d2c41",
+  "license": "MIT",
+  "skills": {
+    "solidity-auditor": "4.3",
+    "x-ray": "2.3",
+    "fizz": "1.5"
+  }
+}

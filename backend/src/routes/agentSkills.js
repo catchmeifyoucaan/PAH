@@ -28,7 +28,27 @@ export async function agentSkillMutationState(tx, id) {
 // GET /api/agent-skills
 router.get('/', async (req, res, next) => {
   try {
-    const list = await prisma.agentSkill.findMany({ orderBy: { insertedAt: 'asc' } });
+    const list = await prisma.agentSkill.findMany({
+      orderBy: { insertedAt: 'asc' },
+      select: {
+        id: true,
+        slug: true,
+        name: true,
+        description: true,
+        content: true,
+        sourceUrl: true,
+        licenseSpdx: true,
+        attribution: true,
+        targetProfile: true,
+        managedBy: true,
+        resourceVersion: true,
+        sourceRevision: true,
+        contentHash: true,
+        stale: true,
+        insertedAt: true,
+        updatedAt: true,
+      },
+    });
     res.json(list.map(serializeAgentSkill));
   } catch (e) {
     next(e);
@@ -38,7 +58,27 @@ router.get('/', async (req, res, next) => {
 // GET /api/agent-skills/:id
 router.get('/:id', async (req, res, next) => {
   try {
-    const skill = await prisma.agentSkill.findUnique({ where: { id: BigInt(req.params.id) } });
+    const skill = await prisma.agentSkill.findUnique({
+      where: { id: BigInt(req.params.id) },
+      select: {
+        id: true,
+        slug: true,
+        name: true,
+        description: true,
+        content: true,
+        sourceUrl: true,
+        licenseSpdx: true,
+        attribution: true,
+        targetProfile: true,
+        managedBy: true,
+        resourceVersion: true,
+        sourceRevision: true,
+        contentHash: true,
+        stale: true,
+        insertedAt: true,
+        updatedAt: true,
+      },
+    });
     if (!skill) return res.status(404).json({ error: 'Agent skill not found.' });
     res.json(serializeAgentSkill(skill));
   } catch (e) {

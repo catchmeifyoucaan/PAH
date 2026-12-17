@@ -1592,6 +1592,31 @@ def _install_agent_skills(codex_home: Path, agent_skills: list[dict[str, Any]]):
         target = skills_dir / slug
         target.mkdir(parents=True, exist_ok=True)
         (target / "SKILL.md").write_text(_skill_markdown(skill, slug), encoding="utf-8")
+        pack_files = skill.get("pack_files", skill.get("packFiles", [])) or []
+        if isinstance(pack_files, dict):
+            pack_files = [
+                {"path": relative, "content": content}
+                for relative, content in pack_files.items()
+            ]
+        for item in pack_files:
+            if not isinstance(item, dict):
+                continue
+            relative = str(item.get("path") or "")
+            path_parts = Path(relative).parts
+            if not relative or Path(relative).is_absolute() or any(part in {"..", ""} for part in path_parts):
+                raise ValueError(f"Invalid bundled skill path for {slug}: {relative!r}")
+            content = item.get("content")
+            if not isinstance(content, str):
+                raise ValueError(f"Bundled skill file has no text content: {slug}/{relative}")
+            digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            if item.get("sha256") and item["sha256"] != digest:
+                raise ValueError(f"Bundled skill file checksum mismatch: {slug}/{relative}")
+            destination = target.joinpath(*path_parts)
+            if not destination.resolve().is_relative_to(target.resolve()):
+                raise ValueError(f"Bundled skill path escapes skill directory: {slug}/{relative}")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(content, encoding="utf-8")
+            destination.chmod(0o755 if item.get("executable") else 0o644)
     bundle = skills_dir / SELECTED_AGENT_SKILLS_SLUG
     bundle.mkdir(parents=True, exist_ok=True)
     (bundle / "SKILL.md").write_text(_selected_agent_skills_markdown(agent_skills), encoding="utf-8")

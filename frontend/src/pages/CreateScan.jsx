@@ -1896,6 +1896,12 @@ export default function CreateScan() {
           {/* ===================== CONFIGURATION ===================== */}
           <Label>4 · CONFIGURATION</Label>
           <div style={{ marginBottom: 28 }}>
+            {selectedWorkflow?.name.startsWith('pah-full-audit') && (
+              <div className="mono" style={{ fontSize: 11, color: 'var(--text-3)', marginBottom: 8 }}>
+                PAH runs up to 3 discovery passes by default. Set <code>pah_loop_passes</code> in this JSON to 1, 2, or
+                3.
+              </div>
+            )}
             <textarea
               value={form.configuration}
               onChange={(e) => set({ configuration: e.target.value })}

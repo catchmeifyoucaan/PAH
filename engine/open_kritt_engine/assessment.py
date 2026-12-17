@@ -97,6 +97,19 @@ SKILL_DEPTHS = {
     "pah-coverage-tracker": {0, 1, 4},
 }
 
+PASHOV_SKILL_DEPTHS = {
+    "pashov-xray": {0},
+    "pashov-solidity-auditor": {2},
+    "pashov-fizz": {2, 3},
+}
+
+
+def _pashov_skill_family(slug):
+    for family in PASHOV_SKILL_DEPTHS:
+        if slug == family or slug.startswith(f"{family}-v") or slug.startswith(f"{family}-official-"):
+            return family
+    return None
+
 
 def stage_skills(skills, step, context):
     selected = []
@@ -107,6 +120,15 @@ def stage_skills(skills, step, context):
         economic = True
     for skill in skills:
         slug = str(skill.get("slug") or "").removesuffix("-v2-evaluation")
+        pashov_family = _pashov_skill_family(slug)
+        if pashov_family and step.depth not in PASHOV_SKILL_DEPTHS[pashov_family]:
+            continue
+        if pashov_family:
+            solidity_family = any(tag in language for tag in ("solidity", "evm", "vyper"))
+            # X-Ray runs in intake to identify the repository language. Every
+            # later Pashov pack requires that intake to have identified EVM code.
+            if not solidity_family and (language or step.depth > 0):
+                continue
         if slug in SKILL_DEPTHS and step.depth not in SKILL_DEPTHS[slug]:
             continue
         if slug == "pah-exploit-foundry" and not any(tag in language for tag in ("solidity", "evm", "vyper")):
@@ -128,6 +150,15 @@ def bind_assessment_identity(row, context, revision):
         return row
     result = dict(row)
     result["source_revision"] = revision
+    if isinstance(context.get("pah_loop_pass"), int):
+        result["pah_discovery_pass"] = context["pah_loop_pass"]
+    if (
+        context.get("pah_loop_stop_reason") != "pending"
+        and isinstance(context.get("pah_loop_passes_completed"), int)
+    ):
+        result["pah_loop_passes_completed"] = context["pah_loop_passes_completed"]
+    if isinstance(context.get("pah_loop_stop_reason"), str) and context["pah_loop_stop_reason"] != "pending":
+        result["pah_loop_stop_reason"] = context["pah_loop_stop_reason"]
     if "entrypoint_file" in row and "entrypoint_name" in row:
         material = [revision, row["entrypoint_file"], row["entrypoint_name"]]
         result["surface_id"] = hashlib.sha256(json.dumps(material).encode()).hexdigest()

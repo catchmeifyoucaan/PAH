@@ -91,6 +91,7 @@ model AgentSkill {
   name            String
   description     String?
   content         String
+  packFiles       Json     @default("[]") @map("pack_files")
   sourceUrl       String?  @map("source_url")
   licenseSpdx     String?  @map("license_spdx")
   attribution     String?

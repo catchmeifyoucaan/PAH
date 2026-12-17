@@ -1,0 +1,2 @@
+# Keep pinned upstream skill packs byte-for-byte faithful to their source.
+backend/src/resources/pashov/** whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

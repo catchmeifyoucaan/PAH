@@ -914,7 +914,7 @@ class Database:
         if skill_ids:
             rows = conn.execute(
                 """
-                SELECT id, slug, name, description, content, source_url, license_spdx, attribution
+                SELECT id, slug, name, description, content, source_url, license_spdx, attribution, pack_files
                 FROM public.agent_skills
                 WHERE id = ANY(%s::bigint[])
                   AND target_profile = ANY(%s::text[])
@@ -928,7 +928,7 @@ class Database:
             # empty prompt pack.
             rows = conn.execute(
                 """
-                SELECT id, slug, name, description, content, source_url, license_spdx, attribution
+                SELECT id, slug, name, description, content, source_url, license_spdx, attribution, pack_files
                 FROM public.agent_skills
                 WHERE target_profile = 'web2' AND stale = false
                   AND managed_by = 'open-kritt'

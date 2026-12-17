@@ -687,6 +687,24 @@ router.post('/', async (req, res, next) => {
       });
       requestBody = { ...requestBody, agentSkillIds: defaultSkills.map(({ id }) => id.toString()) };
     }
+    if (targetProfile === 'web3' && explicitlyConfiguredSkills === undefined) {
+      const candidates = await prisma.agentSkill.findMany({
+        where: {
+          targetProfile: 'web3',
+          managedBy: 'open-kritt',
+          stale: false,
+          OR: [{ slug: { startsWith: 'pashov-solidity-auditor-v' } }, { slug: { startsWith: 'pashov-xray-v' } }],
+        },
+        orderBy: [{ resourceVersion: 'desc' }, { id: 'desc' }],
+        select: { id: true, slug: true, resourceVersion: true },
+      });
+      const latestByFamily = new Map();
+      for (const skill of candidates) {
+        const family = skill.slug.startsWith('pashov-solidity-auditor-v') ? 'pashov-solidity-auditor' : 'pashov-xray';
+        if (!latestByFamily.has(family)) latestByFamily.set(family, skill);
+      }
+      requestBody = { ...requestBody, agentSkillIds: [...latestByFamily.values()].map(({ id }) => id.toString()) };
+    }
 
     const valid = validateScan(requestBody, { localNames: localRepoNames() });
     await assertModelSelectionAvailable(valid);
@@ -877,6 +895,19 @@ router.post('/', async (req, res, next) => {
         );
       }
 
+      if (workflow && workflow.name === 'pah-full-audit') {
+        const configuredPasses = Number(configurationObject.pah_loop_passes ?? 3);
+        if (!Number.isInteger(configuredPasses) || configuredPasses < 1 || configuredPasses > 3) {
+          throw new ValidationError([
+            {
+              field: 'configuration.pah_loop_passes',
+              message: 'PAH discovery passes must be an integer from 1 to 3.',
+            },
+          ]);
+        }
+        configurationObject.pah_loop_passes = configuredPasses;
+      }
+
       const severityRankerExtra = String(
         req.body?.severity_ranker_extra ??
           req.body?.severityRankerExtra ??
@@ -955,7 +986,7 @@ router.post('/', async (req, res, next) => {
           configuration: {
             ...configurationObject,
             assessment_snapshot: null,
-            ...(workflow.name === 'pah-full-audit-v2-evaluation'
+            ...(workflow.name.startsWith('pah-full-audit')
               ? {
                   assessment_snapshot: snapshotAssessmentResources({
                     workflow,

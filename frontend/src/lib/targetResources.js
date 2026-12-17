@@ -48,7 +48,37 @@ export function workflowsForSelection(workflows, targetKind, profile) {
 }
 
 export function defaultAgentSkillIdsForTarget(skills, targetKind, profile) {
-  if (profile === 'web3') return resourcesForTarget(skills, targetKind, profile).map((skill) => skill.id);
+  if (profile === 'web3') {
+    const compatible = resourcesForTarget(skills, targetKind, profile);
+    const families = ['pashov-solidity-auditor', 'pashov-xray', 'pashov-fizz'];
+    const pashovFamily = (slug) =>
+      families.find((candidate) => {
+        const value = String(slug || '');
+        return value === candidate || value.startsWith(`${candidate}-v`) || value.startsWith(`${candidate}-official-`);
+      });
+    const latestPashov = new Map();
+    for (const skill of compatible) {
+      const family = pashovFamily(skill.slug);
+      if (!family || skill.managedBy !== 'open-kritt') continue;
+      const previous = latestPashov.get(family);
+      if (
+        !previous ||
+        Number(skill.resourceVersion || 1) > Number(previous.resourceVersion || 1) ||
+        (Number(skill.resourceVersion || 1) === Number(previous.resourceVersion || 1) &&
+          String(skill.id).localeCompare(String(previous.id), undefined, { numeric: true }) > 0)
+      )
+        latestPashov.set(family, skill);
+    }
+    return compatible
+      .filter((skill) => {
+        const family = pashovFamily(skill.slug);
+        if (!family) return true;
+        if (family === 'pashov-fizz') return false;
+        const latest = latestPashov.get(family);
+        return latest ? latest.id === skill.id : true;
+      })
+      .map((skill) => skill.id);
+  }
   if (profile !== 'web2') return [];
   const latest = new Map();
   for (const skill of resourcesForTarget(skills, targetKind, profile)) {

@@ -4,6 +4,7 @@ import { disconnect, prisma } from './db.js';
 import { ensureDefaultSeverityRankers } from './lib/defaultSeverityRankers.js';
 import { ensureDefaultWorkflows } from './lib/defaultWorkflows.js';
 import { ensureWeb2ResourcePacks } from './lib/web2Resources.js';
+import { ensurePashovSkills } from './lib/pahSkills.js';
 import { logger } from './lib/logger.js';
 
 const PORT = process.env.BACKEND_PORT || process.env.PORT || 3002;
@@ -23,6 +24,10 @@ if (installedWeb2.agentSkills.length || installedWeb2.postScripts.length) {
 }
 
 await ensurePahEvaluationResources(prisma);
+const installedPashovSkills = await ensurePashovSkills(prisma);
+if (installedPashovSkills.length) {
+  logger.info({ agentSkills: installedPashovSkills }, 'installed pinned Pashov skill packs');
+}
 
 const app = createApp();
 const server = app.listen(PORT, HOST, () => {

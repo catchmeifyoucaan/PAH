@@ -122,10 +122,14 @@ export async function ensureDefaultWorkflows(client = prisma) {
 
       const targetProfile = workflow.targetProfile || 'all';
       const nextParts = seedWorkflowParts(workflow);
+      const sourceRevision =
+        workflow.name === 'pah-full-audit'
+          ? 'builtin:pah-full-audit;pashov/skills@0e3ab723'
+          : DEFAULT_WORKFLOW_SOURCE_REVISION;
       const nextMetadata = managedResourceMetadata({
         targetProfile,
         resourceVersion: 2,
-        sourceRevision: DEFAULT_WORKFLOW_SOURCE_REVISION,
+        sourceRevision,
         parts: nextParts,
       });
       if (existing) {
@@ -141,7 +145,7 @@ export async function ensureDefaultWorkflows(client = prisma) {
             nextParts,
             targetProfile,
             resourceVersion: 3,
-            sourceRevision: DEFAULT_WORKFLOW_SOURCE_REVISION,
+            sourceRevision,
           });
           if (refresh.action === 'unchanged') continue;
           if (refresh.action === 'preserve') continue;
@@ -201,7 +205,7 @@ export async function ensureDefaultWorkflows(client = prisma) {
           ? {
               targetProfile,
               managedBy: 'open-kritt',
-              sourceRevision: DEFAULT_WORKFLOW_SOURCE_REVISION,
+              sourceRevision,
               contentHash: nextMetadata.contentHash,
               stale: false,
             }
